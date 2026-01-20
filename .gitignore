@@ -1,0 +1,35 @@
+# Environment
+.env
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+
+# Data (large files, regenerate with ETL)
+data/*.db
+data/*.csv
+data/*.sql
+data/*.json
+
+# Keep the data directory
+!data/.gitkeep
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node (for workers/frontend)
+node_modules/
+dist/
+.wrangler/
+
+# Logs
+*.log

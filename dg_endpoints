@@ -1,0 +1,443 @@
+#!/bin/bash
+
+# ============================================================================
+# DataGolf API Endpoints Reference (COMPLETE)
+# ============================================================================
+#
+# SETUP:
+#   - API key stored in .env file as MY_API_KEY
+#   - Source .env before running: source .env
+#   - Base URL: https://feeds.datagolf.com
+#
+# CRITICAL JOIN KEYS:
+#   - dg_id: Universal player identifier (use this, not player names)
+#   - event_id: Tournament identifier for historical data
+#   - tour: Circuit filter (pga|euro|kft|opp|alt|liv)
+#
+# COMMON PARAMETERS:
+#   - key: Required for all endpoints (use ${MY_API_KEY})
+#   - file_format: json (default) or csv
+#   - tour: Required for most prediction/live endpoints
+#   - event_id + year: Required for historical data endpoints
+#
+# ============================================================================
+
+# Load API key from .env file
+source .env
+BASE_URL="https://feeds.datagolf.com"
+
+# ============================================================================
+# ENDPOINT REFERENCE TABLE
+# ============================================================================
+
+# ############################################################################
+# GENERAL USE
+# ############################################################################
+
+# ----------------------------------------------------------------------------
+# /get-player-list
+# ----------------------------------------------------------------------------
+# Description: Master dimension table mapping all players to their dg_id.
+#              Returns players who have played on a "major tour" since 2018
+#              or are playing on a major tour this week.
+# Required Args: key
+# Optional Args: file_format (json|csv)
+# Key Fields: dg_id (PK), player_name, country, country_code, amateur (0/1)
+# Use With: Use as lookup table for all other endpoints (join on dg_id)
+#
+# Example:
+# curl "${BASE_URL}/get-player-list?file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /get-schedule
+# ----------------------------------------------------------------------------
+# Description: Tournament schedule and calendar for specified tour and season.
+#              Includes event names/ids, course names/ids, location data,
+#              and winners for completed tournaments.
+# Required Args: key
+# Optional Args:
+#   - tour: all (default), pga, euro, kft, alt (or liv)
+#   - season: 2024, 2025, 2026 (defaults to current/upcoming season)
+#   - upcoming_only: yes, no (default)
+#   - file_format: json (default), csv
+# Key Fields: event_id (PK), event_name, tour, start_date, end_date, course,
+#             course_key, location, country, latitude, longitude, status, winner
+# Use With: Use event_id to query historical endpoints
+#
+# Example:
+# curl "${BASE_URL}/get-schedule?tour=pga&season=2024&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /field-updates
+# ----------------------------------------------------------------------------
+# Description: Up-to-the-minute field updates on WDs, Monday Qualifiers,
+#              tee times, and fantasy salaries for upcoming events.
+# Required Args: key
+# Optional Args:
+#   - tour: pga (default), euro, kft, opp, alt
+#   - file_format: json (default), csv
+# Key Fields: dg_id (PK), player_name, tour, event_name, status,
+#             dk_salary, fd_salary, start_hole, teetime
+# Use With: Filter pre-tournament predictions to active field
+#
+# Example:
+# curl "${BASE_URL}/field-updates?tour=pga&file_format=csv&key=${MY_API_KEY}"
+
+# ############################################################################
+# MODEL PREDICTIONS
+# ############################################################################
+
+# ----------------------------------------------------------------------------
+# /preds/get-dg-rankings
+# ----------------------------------------------------------------------------
+# Description: DataGolf's proprietary "true skill" rankings based on adjusted
+#              strokes gained, updated daily. Returns top 500 players.
+# Required Args: key
+# Optional Args: file_format (json|csv)
+# Key Fields: dg_id (PK), player_name, datagolf_rank, dg_skill_estimate, owgr_rank
+# Use With: Join with get-player-list on dg_id for player metadata
+#
+# Example:
+# curl "${BASE_URL}/preds/get-dg-rankings?file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /preds/pre-tournament
+# ----------------------------------------------------------------------------
+# Description: Pre-event win, top-5, top-10, and make-cut probabilities
+#              before tournament starts. Returns predictions from both
+#              baseline and baseline + course history & fit models.
+# Required Args: key
+# Optional Args:
+#   - tour: pga (default), euro, kft, opp, alt
+#   - add_position: comma-separated positions 1-50 (e.g., "17,23,30")
+#   - dead_heat: yes (default), no - adjusts odds for dead-heat rules
+#   - odds_format: percent (default), american, decimal, fraction
+#   - file_format: json (default), csv
+# Key Fields: dg_id (PK), player_name, model, make_cut, top_20, top_10, top_5, win
+# Use With: Compare with historical-odds/outrights to find value bets
+#
+# Example:
+# curl "${BASE_URL}/preds/pre-tournament?tour=pga&add_position=17,23&dead_heat=yes&odds_format=decimal&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /preds/pre-tournament-archive  [CRITICAL FOR BACKTESTING]
+# ----------------------------------------------------------------------------
+# Description: Historical archive of DataGolf's pre-tournament predictions.
+#              Use this to get what DG predicted BEFORE a past tournament.
+# Required Args: key, event_id, year
+# Optional Args:
+#   - odds_format: percent (default), american, decimal, fraction
+#   - file_format: json (default), csv
+# Key Fields: dg_id (PK), player_name, make_cut, top_20, top_10, top_5, win
+# Use With: Join with historical-odds/outrights to compare DG predictions vs market odds
+#
+# Example:
+# curl "${BASE_URL}/preds/pre-tournament-archive?event_id=16&year=2024&odds_format=percent&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /preds/player-decompositions
+# ----------------------------------------------------------------------------
+# Description: Player skill breakdown by category (Off-the-Tee, Approach,
+#              Around-Green, Putting). Shows current skill estimates.
+# Required Args: key
+# Optional Args:
+#   - tour: pga (default), euro, kft, opp, alt
+#   - file_format: json (default), csv
+# Key Fields: dg_id (PK), player_name, sg_ott, sg_app, sg_arg, sg_putt, sg_total,
+#             driving_acc, driving_dist, gir, prox_fw, prox_rgh, scrambling
+# Use With: Join with pre-tournament on dg_id to see skill vs predictions
+#
+# Example:
+# curl "${BASE_URL}/preds/player-decompositions?tour=pga&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /preds/approach-skill
+# ----------------------------------------------------------------------------
+# Description: Detailed approach skill by distance and lie type.
+#              Course-specific predictions based on approach requirements.
+# Required Args: key
+# Optional Args:
+#   - tour: pga (default), euro, kft, opp, alt
+#   - file_format: json (default), csv
+# Key Fields: dg_id (PK), player_name, course_fit_score, approach breakdown by distance
+# Use With: Join with pre-tournament on dg_id to compare course fit vs overall predictions
+#
+# Example:
+# curl "${BASE_URL}/preds/approach-skill?tour=pga&file_format=csv&key=${MY_API_KEY}"
+
+# ############################################################################
+# LIVE DATA (During Active Tournaments Only)
+# ############################################################################
+
+# ----------------------------------------------------------------------------
+# /preds/in-play
+# ----------------------------------------------------------------------------
+# Description: Real-time win probabilities and expected finishes updated
+#              during tournament play. Only works during active tournaments.
+# Required Args: key
+# Optional Args:
+#   - tour: pga (default), euro, kft, opp, alt
+#   - add_position: comma-separated positions 1-50
+#   - dead_heat: yes (default), no
+#   - odds_format: percent (default), american, decimal, fraction
+#   - file_format: json (default), csv
+# Key Fields: dg_id (PK), player_name, current_pos, current_score, thru,
+#             today, make_cut, top_20, top_10, top_5, win
+# Use With: Compare with pre-tournament to see probability shifts
+#
+# Example:
+# curl "${BASE_URL}/preds/in-play?tour=pga&odds_format=american&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /preds/live-tournament-stats
+# ----------------------------------------------------------------------------
+# Description: Live hole-by-hole scoring and strokes gained metrics
+#              during active rounds. Only works during active tournaments.
+# Required Args: key
+# Optional Args:
+#   - tour: pga (default), euro, kft, opp, alt
+#   - stats: detailed, summary
+#   - file_format: json (default), csv
+# Key Fields: dg_id (PK), player_name, round_num, hole_num, strokes,
+#             sg_ott, sg_app, sg_arg, sg_putt
+# Use With: Join with in-play on dg_id to correlate performance with probabilities
+#
+# Example:
+# curl "${BASE_URL}/preds/live-tournament-stats?tour=pga&stats=detailed&file_format=csv&key=${MY_API_KEY}"
+
+# ############################################################################
+# HISTORICAL RAW DATA
+# ############################################################################
+
+# ----------------------------------------------------------------------------
+# /historical-raw-data/event-list
+# ----------------------------------------------------------------------------
+# Description: List of tournaments (and IDs) available in historical raw data.
+#              Use this to get valid event_id values for the rounds endpoint.
+# Required Args: key
+# Optional Args:
+#   - tour: pga, euro, kft, cha, jpn, anz, alp, champ, kor, ngl, bet, chn,
+#           afr, pgt, pgti, atvt, atgt, sam, ept, can, liv, mex, pta, cpt, tpga, tpt
+#   - file_format: json (default), csv
+# Key Fields: event_id (PK), event_name, calendar_year, tour
+# Use With: Use event_id to query /historical-raw-data/rounds
+#
+# Example:
+# curl "${BASE_URL}/historical-raw-data/event-list?tour=pga&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /historical-raw-data/rounds
+# ----------------------------------------------------------------------------
+# Description: Detailed historical tournament results with round-by-round
+#              scoring, traditional stats, strokes-gained, and tee time data
+#              across 22 global tours.
+# Required Args: key, tour, event_id, year
+#   - tour: pga, euro, kft, cha, jpn, anz, alp, champ, kor, ngl, bet, chn,
+#           afr, pgt, pgti, atvt, atgt, sam, ept, can, liv, mex, pta, cpt, tpga, tpt
+#   - event_id: from /historical-raw-data/event-list, or "all" for all events
+#   - year: 1983-2026 (Majors/Players), 2004-2026 (PGA), 2017-2026 (others)
+# Optional Args: file_format (json|csv)
+# Key Fields: dg_id (PK), event_id (PK), round_num, course_name, course_par,
+#             start_hole, teetime, player_name, fin_text, round_score,
+#             sg_ott, sg_app, sg_arg, sg_putt, sg_total, driving_dist,
+#             driving_acc, gir, scrambling, prox_rgh, prox_fw
+# Use With: Join with get-player-list on dg_id, use event_id to link to schedule
+#
+# Example:
+# curl "${BASE_URL}/historical-raw-data/rounds?tour=pga&event_id=16&year=2024&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /historical-dg-rankings
+# ----------------------------------------------------------------------------
+# Description: Historical snapshot of DataGolf rankings at specific points in time.
+# Required Args: key
+# Optional Args:
+#   - date: YYYY-MM-DD format (defaults to current)
+#   - file_format: json (default), csv
+# Key Fields: dg_id (PK), date, datagolf_rank, dg_skill_estimate
+# Use With: Get rankings as of tournament start date for feature engineering
+#
+# Example:
+# curl "${BASE_URL}/historical-dg-rankings?date=2024-01-04&file_format=csv&key=${MY_API_KEY}"
+
+# ############################################################################
+# HISTORICAL BETTING ODDS  [CRITICAL FOR BACKTESTING]
+# ############################################################################
+
+# ----------------------------------------------------------------------------
+# /historical-odds/event-list
+# ----------------------------------------------------------------------------
+# Description: List of tournaments (and IDs) that have historical odds data.
+#              Use this to get valid event_id values for odds endpoints.
+# Required Args: key
+# Optional Args:
+#   - tour: pga (default), euro, alt
+#   - file_format: json (default), csv
+# Key Fields: event_id (PK), event_name, calendar_year, tour
+# Use With: Use event_id to query /historical-odds/outrights and /matchups
+#
+# Example:
+# curl "${BASE_URL}/historical-odds/event-list?tour=pga&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /historical-odds/outrights  [CRITICAL FOR BACKTESTING]
+# ----------------------------------------------------------------------------
+# Description: Historical opening and closing lines in various markets
+#              (win, top 5, make cut, etc.) at 16 sportsbooks.
+#              INCLUDES bet outcomes for backtesting!
+# Required Args: key, market, book
+#   - market: win, top_5, top_10, top_20, make_cut, mc
+#   - book: bet365, betcris, betmgm, betonline, betway, bovada, caesars,
+#           corale, circa, draftkings, fanduel, pinnacle, skybet,
+#           sportsbook, unibet, williamhill
+# Optional Args:
+#   - tour: pga (default), euro, alt
+#   - event_id: from /historical-odds/event-list, or "all" for all events in year
+#   - year: 2019-2025 (default 2025)
+#   - odds_format: percent, american, decimal (default), fraction
+#   - file_format: json (default), csv
+# Key Fields: year, event_name, event_id, event_completed, book, market,
+#             player_name, dg_id, open_odds, open_time, close_odds, close_time,
+#             outcome, bet_outcome_text, bet_outcome_numeric
+# Use With: Join with preds/pre-tournament-archive to compare model vs market
+#
+# Example:
+# curl "${BASE_URL}/historical-odds/outrights?tour=pga&event_id=16&year=2024&market=win&book=draftkings&odds_format=american&file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /historical-odds/matchups
+# ----------------------------------------------------------------------------
+# Description: Historical opening and closing lines for tournament match-ups,
+#              round match-ups, and 3-balls at 14 sportsbooks.
+#              INCLUDES bet outcomes for backtesting!
+# Required Args: key, book
+#   - book: 5dimes, bet365, betcris, betmgm, betonline, bovada, caesars,
+#           circa, draftkings, fanduel, pinnacle, sportsbook, williamhill, unibet
+# Optional Args:
+#   - tour: pga (default), euro, alt
+#   - event_id: from /historical-odds/event-list, or "all" for all events in year
+#   - year: 2019-2025 (default 2025)
+#   - odds_format: percent, american, decimal (default), fraction
+#   - file_format: json (default), csv
+# Key Fields: year, event_name, event_id, book, market_type, player_1, player_2,
+#             player_1_dg_id, player_2_dg_id, open_odds_1, open_odds_2,
+#             close_odds_1, close_odds_2, outcome, bet_outcome
+# Use With: Alternative betting strategy using head-to-head matchups
+#
+# Example:
+# curl "${BASE_URL}/historical-odds/matchups?tour=pga&event_id=16&year=2024&book=draftkings&file_format=csv&key=${MY_API_KEY}"
+
+# ############################################################################
+# HISTORICAL DFS DATA
+# ############################################################################
+
+# ----------------------------------------------------------------------------
+# /historical-dfs-data/event-list
+# ----------------------------------------------------------------------------
+# Description: List of tournaments (and IDs) that have historical DFS data.
+#              Use this to get valid event_id values for DFS endpoints.
+# Required Args: key
+# Optional Args: file_format (json|csv)
+# Key Fields: event_id (PK), event_name, calendar_year, tour
+# Use With: Use event_id to query /historical-dfs-data/points
+#
+# Example:
+# curl "${BASE_URL}/historical-dfs-data/event-list?file_format=csv&key=${MY_API_KEY}"
+
+# ----------------------------------------------------------------------------
+# /historical-dfs-data/points
+# ----------------------------------------------------------------------------
+# Description: Historical DFS salaries and ownerships alongside event-level
+#              finish, hole, and bonus scoring.
+# Required Args: key, tour, event_id, year
+#   - tour: pga, euro
+#   - event_id: from /historical-dfs-data/event-list
+#   - year: 2017-2025
+# Optional Args:
+#   - site: draftkings (default), fanduel
+#   - file_format: json (default), csv
+# Key Fields: dg_id, player_name, salary, ownership, finish_pts, hole_pts,
+#             bonus_pts, total_pts
+# Use With: Build DFS optimization models
+#
+# Example:
+# curl "${BASE_URL}/historical-dfs-data/points?tour=pga&site=draftkings&event_id=16&year=2024&file_format=csv&key=${MY_API_KEY}"
+
+# ############################################################################
+# DATA RELATIONSHIP GUIDE
+# ############################################################################
+#
+# Primary Join Pattern:
+#   get-player-list (dg_id) <--> all other endpoints (dg_id)
+#
+# Tournament Join Pattern:
+#   get-schedule (event_id) <--> historical endpoints (event_id)
+#
+# Backtesting Pipeline:
+#   1. get-schedule --> get event_ids for date range
+#   2. preds/pre-tournament-archive --> DG model predictions pre-tournament
+#   3. historical-odds/outrights --> actual market odds pre-tournament
+#   4. historical-raw-data/rounds --> actual results
+#   5. Compare: model_prob vs implied_prob vs actual_outcome
+#
+# Filter Pattern:
+#   field-updates (dg_id + tour) --> filter pre-tournament/in-play endpoints
+#
+# ############################################################################
+
+# ============================================================================
+# BULK DOWNLOAD SCRIPT
+# ============================================================================
+
+# Create data directory
+mkdir -p datagolf_data
+cd datagolf_data
+
+# Download all current endpoints
+echo "Downloading DataGolf data..."
+
+# General Use
+curl "${BASE_URL}/get-player-list?file_format=csv&key=${MY_API_KEY}" -o player_list.csv
+curl "${BASE_URL}/get-schedule?tour=pga&season=2024&file_format=csv&key=${MY_API_KEY}" -o tournament_schedule_2024.csv
+curl "${BASE_URL}/get-schedule?tour=pga&season=2025&file_format=csv&key=${MY_API_KEY}" -o tournament_schedule_2025.csv
+curl "${BASE_URL}/field-updates?tour=pga&file_format=csv&key=${MY_API_KEY}" -o field_updates.csv
+
+# Model Predictions
+curl "${BASE_URL}/preds/get-dg-rankings?file_format=csv&key=${MY_API_KEY}" -o dg_rankings.csv
+curl "${BASE_URL}/preds/pre-tournament?tour=pga&file_format=csv&key=${MY_API_KEY}" -o pre_tournament_preds.csv
+curl "${BASE_URL}/preds/player-decompositions?tour=pga&file_format=csv&key=${MY_API_KEY}" -o player_decompositions.csv
+curl "${BASE_URL}/preds/approach-skill?tour=pga&file_format=csv&key=${MY_API_KEY}" -o approach_skill.csv
+
+# Historical Event Lists
+curl "${BASE_URL}/historical-raw-data/event-list?tour=pga&file_format=csv&key=${MY_API_KEY}" -o raw_data_events.csv
+curl "${BASE_URL}/historical-odds/event-list?tour=pga&file_format=csv&key=${MY_API_KEY}" -o odds_events.csv
+curl "${BASE_URL}/historical-dfs-data/event-list?file_format=csv&key=${MY_API_KEY}" -o dfs_events.csv
+
+echo "Download complete! Check the datagolf_data folder."
+
+# ============================================================================
+# QUICK REFERENCE TABLE
+# ============================================================================
+#
+# Endpoint                           | Use Case                      | Join Key       | Required Args
+# ---------------------------------- | ----------------------------- | -------------- | -------------
+# /get-player-list                   | Player lookup table           | dg_id          | key
+# /get-schedule                      | Tournament calendar           | event_id       | key
+# /field-updates                     | Current field entries         | dg_id          | key
+# /preds/get-dg-rankings             | Current skill rankings        | dg_id          | key
+# /preds/pre-tournament              | Pre-event probabilities       | dg_id          | key
+# /preds/pre-tournament-archive      | HISTORICAL pre-event probs    | dg_id          | key, event_id, year
+# /preds/player-decompositions       | Skill breakdown (SG)          | dg_id          | key
+# /preds/approach-skill              | Course-specific predictions   | dg_id          | key
+# /preds/in-play                     | Live win probabilities        | dg_id          | key
+# /preds/live-tournament-stats       | Live scoring/SG               | dg_id          | key
+# /historical-raw-data/event-list    | Raw data event IDs            | event_id       | key
+# /historical-raw-data/rounds        | Past tournament results       | dg_id,event_id | key, tour, event_id, year
+# /historical-dg-rankings            | Historical ranking snapshots  | dg_id          | key
+# /historical-odds/event-list        | Odds event IDs                | event_id       | key
+# /historical-odds/outrights         | HISTORICAL sportsbook odds    | dg_id          | key, market, book
+# /historical-odds/matchups          | Historical matchup odds       | dg_id          | key, book
+# /historical-dfs-data/event-list    | DFS event IDs                 | event_id       | key
+# /historical-dfs-data/points        | Historical DFS salaries/pts   | dg_id          | key, tour, event_id, year
+#
+# ============================================================================

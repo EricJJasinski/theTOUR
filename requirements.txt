@@ -1,0 +1,21 @@
+# Golf Betting Analytics Platform
+# Python 3.9+
+
+# Data handling
+pandas>=2.0.0
+numpy>=1.24.0
+
+# HTTP requests
+requests>=2.31.0
+
+# Database
+# (sqlite3 is built into Python)
+
+# Machine Learning
+scikit-learn>=1.3.0
+
+# Environment variables
+python-dotenv>=1.0.0
+
+# Progress bars (optional, for long ETL jobs)
+tqdm>=4.65.0

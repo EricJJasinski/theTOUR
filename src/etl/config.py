@@ -25,7 +25,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "golf_betting.db"
 
 # ETL Settings
-SEASONS = list(range(2019, 2025))  # 2019-2024
+SEASONS = list(range(2019, 2026))  # 2019-2025
 TOUR = "pga"
 SPORTSBOOK = "draftkings"
 MARKETS = ["win", "top_5", "top_10", "top_20", "make_cut"]

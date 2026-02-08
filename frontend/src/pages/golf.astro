@@ -82,13 +82,63 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
       return `${rounded}`;
     }
 
+    function formatLeaderboardPosition(value) {
+      if (isMissing(value)) return "n/a";
+      return String(value).trim() || "n/a";
+    }
+
+    function formatScoreToPar(value) {
+      if (isMissing(value)) return "n/a";
+      const text = String(value).trim().toUpperCase();
+      if (!text) return "n/a";
+      if (text === "0" || text === "+0" || text === "-0" || text === "EVEN" || text === "PAR") return "E";
+      if (/^[+-]?\d+$/.test(text)) {
+        const n = Number(text);
+        if (n === 0) return "E";
+        return n > 0 ? `+${n}` : `${n}`;
+      }
+      return text;
+    }
+
+    function formatRoundStatus(value) {
+      if (isMissing(value)) return "n/a";
+      const text = String(value).trim();
+      return text || "n/a";
+    }
+
+    function parseLeaderboardPosition(value) {
+      if (isMissing(value)) return null;
+      const text = String(value).trim().toUpperCase();
+      if (!text) return null;
+      const match = text.match(/^T?(\d+)$/);
+      if (match) return Number(match[1]);
+      const parsed = Number(text);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+
+    function parseScoreToPar(value) {
+      if (isMissing(value)) return null;
+      const text = String(value).trim().toUpperCase();
+      if (!text) return null;
+      if (text === "E" || text === "EVEN" || text === "PAR") return 0;
+      const parsed = Number(text);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+
+    function formatFreshness(ts) {
+      if (!ts) return "n/a";
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) return String(ts);
+      return d.toLocaleString();
+    }
+
     function filterRowsByPlayer(rows, query) {
       const q = String(query || "").trim().toLowerCase();
       if (!q) return rows.slice();
       return rows.filter((row) => String(row.player_name ?? "").toLowerCase().includes(q));
     }
 
-    function sortRows(rows, key, direction, numericKeys = new Set()) {
+    function sortRows(rows, key, direction, numericKeys = new Set(), numericParsers = {}) {
       const signed = direction === "asc" ? 1 : -1;
       const numbered = rows.map((row, idx) => ({ row, idx }));
 
@@ -102,9 +152,10 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
         if (aMissing) return 1;
         if (bMissing) return -1;
 
-        if (numericKeys.has(key)) {
-          const an = asNumber(av);
-          const bn = asNumber(bv);
+        if (numericKeys.has(key) || numericParsers[key]) {
+          const parse = numericParsers[key] || asNumber;
+          const an = parse(av);
+          const bn = parse(bv);
           if (an === null && bn === null) return a.idx - b.idx;
           if (an === null) return 1;
           if (bn === null) return -1;
@@ -123,6 +174,8 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
 
     const NUMERIC_SORT_KEYS = new Set([
       "display_rank",
+      "leaderboard_position",
+      "leaderboard_score_to_par",
       "odds_used",
       "implied_prob",
       "base_prob",
@@ -142,10 +195,18 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
       "course_fit_score_norm",
       "closing_ability_norm",
     ]);
+    const NUMERIC_ASC_DEFAULT_KEYS = new Set(["display_rank", "leaderboard_position", "leaderboard_score_to_par"]);
+    const NUMERIC_SORT_PARSERS = {
+      leaderboard_position: parseLeaderboardPosition,
+      leaderboard_score_to_par: parseScoreToPar,
+    };
 
     const COLUMN_DEFS = [
       { key: "display_rank", label: "Rank", sortable: true, render: (row) => String(row.display_rank ?? "--") },
       { key: "player_name", label: "Player", sortable: true, render: (row) => String(row.player_name ?? "--") },
+      { key: "leaderboard_position", label: "Pos", sortable: true, render: (row) => formatLeaderboardPosition(row.leaderboard_position) },
+      { key: "leaderboard_score_to_par", label: "To Par", sortable: true, render: (row) => formatScoreToPar(row.leaderboard_score_to_par) },
+      { key: "leaderboard_round_status", label: "Round", sortable: true, render: (row) => formatRoundStatus(row.leaderboard_round_status) },
       { key: "odds_used", label: "Odds", sortable: true, render: (row) => formatAmericanOdds(row.odds_used) },
       { key: "implied_prob", label: "Implied %", sortable: true, render: (row) => pct(row.implied_prob) },
       { key: "base_prob", label: "Base %", sortable: true, render: (row) => pct(row.base_prob) },
@@ -297,7 +358,11 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
         state.sortDirection = state.sortDirection === "asc" ? "desc" : "asc";
       } else {
         state.sortKey = nextKey;
-        state.sortDirection = NUMERIC_SORT_KEYS.has(nextKey) ? "desc" : "asc";
+        if (NUMERIC_SORT_KEYS.has(nextKey)) {
+          state.sortDirection = NUMERIC_ASC_DEFAULT_KEYS.has(nextKey) ? "asc" : "desc";
+        } else {
+          state.sortDirection = "asc";
+        }
       }
       applyView();
     }
@@ -317,7 +382,7 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
 
     function applyView() {
       let rows = filterRowsByPlayer(state.rowsRaw, state.searchQuery);
-      rows = sortRows(rows, state.sortKey, state.sortDirection, NUMERIC_SORT_KEYS);
+      rows = sortRows(rows, state.sortKey, state.sortDirection, NUMERIC_SORT_KEYS, NUMERIC_SORT_PARSERS);
       renderRows(rows);
       updateSortIndicators();
 
@@ -375,6 +440,13 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
         body: JSON.stringify(payload),
       });
 
+      if (state.week && data.freshness) {
+        state.week.odds_source_ts = data.freshness.odds_source_ts || "";
+        state.week.leaderboard_source_ts = data.freshness.leaderboard_source_ts || "";
+        state.week.has_live_leaderboard = Boolean(data.freshness.has_live_leaderboard);
+        renderEventMeta();
+      }
+
       state.rowsRaw = normalizeBoardRows(data.rows || []);
       applyView();
     }
@@ -407,8 +479,16 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
       }
       const datePart = state.week.start_date || "date TBD";
       const mode = humanSelectionMode(state.week.selection_mode);
-      const modePart = mode ? ` | Selection: ${mode}` : "";
-      el.eventMeta.textContent = `${state.week.event_name} (${state.week.year}) - ${datePart}${modePart}`;
+      const modeText = mode || "n/a";
+      const leaderboardState = state.week.has_live_leaderboard ? "live" : "n/a";
+      const leaderboardFreshness = formatFreshness(state.week.leaderboard_source_ts);
+      const oddsFreshness = formatFreshness(state.week.odds_source_ts);
+      el.eventMeta.innerHTML = `
+        <span class="meta-primary">${state.week.event_name} (${state.week.year}) - ${datePart}</span>
+        <span class="meta-chip">Selection: ${modeText}</span>
+        <span class="meta-chip">Leaderboard: ${leaderboardState} (${leaderboardFreshness})</span>
+        <span class="meta-chip">Odds: ${oddsFreshness}</span>
+      `;
     }
 
     function renderEventSelect() {
@@ -464,7 +544,14 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
       const modelsData = modelsResp.status === "fulfilled" ? modelsResp.value : { models: fallbackModels };
       const eventsData = eventsResp.status === "fulfilled" ? eventsResp.value : { events: [] };
 
-      state.week = weekData.week || null;
+      state.week = weekData.week
+        ? {
+            ...weekData.week,
+            odds_source_ts: weekData.week.odds_source_ts || "",
+            leaderboard_source_ts: weekData.week.leaderboard_source_ts || "",
+            has_live_leaderboard: Boolean(weekData.week.has_live_leaderboard),
+          }
+        : null;
       state.currentSelectionMode = state.week?.selection_mode || "";
       state.currentWeekKey = state.week ? `${state.week.event_id}:${state.week.year}` : "";
       state.events = eventsData.events || [];
@@ -475,6 +562,9 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
           event_name: state.week.event_name,
           start_date: state.week.start_date,
           markets: weekData.markets || ["win", "top_5", "top_10", "top_20", "make_cut"],
+          odds_source_ts: state.week.odds_source_ts || "",
+          leaderboard_source_ts: state.week.leaderboard_source_ts || "",
+          has_live_leaderboard: Boolean(state.week.has_live_leaderboard),
         }];
       }
 
@@ -486,6 +576,9 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
           event_name: first.event_name,
           start_date: first.start_date,
           selection_mode: "",
+          odds_source_ts: first.odds_source_ts || "",
+          leaderboard_source_ts: first.leaderboard_source_ts || "",
+          has_live_leaderboard: Boolean(first.has_live_leaderboard),
           generated_at: "",
         };
       }
@@ -540,6 +633,9 @@ const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
           `${selected.event_id}:${selected.year}` === state.currentWeekKey
             ? state.currentSelectionMode
             : "manual_selection",
+        odds_source_ts: selected.odds_source_ts || "",
+        leaderboard_source_ts: selected.leaderboard_source_ts || "",
+        has_live_leaderboard: Boolean(selected.has_live_leaderboard),
         generated_at: state.week?.generated_at || "",
       };
       renderEventMeta();

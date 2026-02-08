@@ -51,6 +51,14 @@ def num(val) -> str:
     return str(float(val))
 
 
+def text(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, float) and pd.isna(val):
+        return ""
+    return str(val)
+
+
 def create_schema() -> str:
     return """
 DROP TABLE IF EXISTS weekly_meta;
@@ -97,6 +105,11 @@ CREATE TABLE weekly_player_market_features (
     start_date TEXT,
     dg_id INTEGER NOT NULL,
     player_name TEXT NOT NULL,
+    leaderboard_position TEXT,
+    leaderboard_score_to_par TEXT,
+    leaderboard_round_status TEXT,
+    leaderboard_source_ts TEXT,
+    odds_source_ts TEXT,
     market TEXT NOT NULL,
     odds_used REAL,
     implied_prob REAL,
@@ -141,12 +154,15 @@ def main() -> int:
     current_event = artifacts.get("current_event", {})
     generated_at = artifacts.get("generated_at", "")
     meta_rows = [
-        ("generated_at", str(generated_at)),
-        ("current_event_id", str(current_event.get("event_id", ""))),
-        ("current_event_year", str(current_event.get("year", ""))),
-        ("current_event_name", str(current_event.get("event_name", ""))),
-        ("current_event_start_date", str(current_event.get("start_date", ""))),
-        ("current_event_selection_mode", str(current_event.get("selection_mode", ""))),
+        ("generated_at", text(generated_at)),
+        ("current_event_id", text(current_event.get("event_id", ""))),
+        ("current_event_year", text(current_event.get("year", ""))),
+        ("current_event_name", text(current_event.get("event_name", ""))),
+        ("current_event_start_date", text(current_event.get("start_date", ""))),
+        ("current_event_selection_mode", text(current_event.get("selection_mode", ""))),
+        ("current_event_odds_source_ts", text(current_event.get("odds_source_ts", ""))),
+        ("current_event_leaderboard_source_ts", text(current_event.get("leaderboard_source_ts", ""))),
+        ("current_event_has_live_leaderboard", "1" if current_event.get("has_live_leaderboard") else "0"),
     ]
     parts.append("-- weekly_meta")
     parts.append(
@@ -242,10 +258,14 @@ def main() -> int:
     # weekly board rows
     cols = [
         "event_id", "year", "event_name", "start_date", "dg_id", "player_name", "market",
+        "leaderboard_position", "leaderboard_score_to_par", "leaderboard_round_status", "leaderboard_source_ts", "odds_source_ts",
         "odds_used", "implied_prob",
         *ALL_FEATURES,
         "prob_alpha_lr", "prob_advanced_lr", "prob_xgboost",
     ]
+    for col in cols:
+        if col not in board.columns:
+            board[col] = pd.NA
     board = board[cols].copy()
 
     parts.append("-- weekly_player_market_features")
@@ -260,6 +280,11 @@ def main() -> int:
                 str(int(row["dg_id"])),
                 esc(row["player_name"]),
                 esc(row["market"]),
+                esc(row["leaderboard_position"]),
+                esc(row["leaderboard_score_to_par"]),
+                esc(row["leaderboard_round_status"]),
+                esc(row["leaderboard_source_ts"]),
+                esc(row["odds_source_ts"]),
                 num(row["odds_used"]),
                 num(row["implied_prob"]),
                 num(row["value_edge_norm"]),
@@ -283,7 +308,9 @@ def main() -> int:
         batch_size = 50
         prefix = (
             "INSERT INTO weekly_player_market_features ("
-            "event_id, year, event_name, start_date, dg_id, player_name, market, odds_used, implied_prob, "
+            "event_id, year, event_name, start_date, dg_id, player_name, market, "
+            "leaderboard_position, leaderboard_score_to_par, leaderboard_round_status, leaderboard_source_ts, odds_source_ts, "
+            "odds_used, implied_prob, "
             "value_edge_norm, sg_total_5_norm, sg_trend_norm, sg_putt_hot_norm, field_strength_norm, "
             "sg_peak_5_norm, sg_volatility_norm, sg_weighted_recent_norm, course_history_sg_norm, "
             "course_fit_score_norm, closing_ability_norm, prob_alpha_lr, prob_advanced_lr, prob_xgboost"

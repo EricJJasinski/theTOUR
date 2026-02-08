@@ -95,6 +95,56 @@ def check_join_inflation(db_path: Path) -> tuple[bool, str]:
     return False, "rolling join check unexpected: without_year <= with_year"
 
 
+def check_live_leaderboard_integrity(db_path: Path) -> tuple[bool, str]:
+    conn = sqlite3.connect(db_path)
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_leaderboard'"
+        ).fetchone()
+        if not exists:
+            return True, "live_leaderboard table not present yet (run refresh_live_board_data to populate)"
+
+        dup_count = conn.execute(
+            """
+            SELECT COUNT(*) FROM (
+              SELECT event_id, year, dg_id, COUNT(*) AS c
+              FROM live_leaderboard
+              GROUP BY event_id, year, dg_id
+              HAVING c > 1
+            )
+            """
+        ).fetchone()[0]
+
+        total, null_pos, null_score, null_status, null_ts = conn.execute(
+            """
+            SELECT
+              COUNT(*) AS total_rows,
+              SUM(CASE WHEN leaderboard_position IS NULL OR TRIM(leaderboard_position) = '' THEN 1 ELSE 0 END) AS null_pos,
+              SUM(CASE WHEN leaderboard_score_to_par IS NULL OR TRIM(leaderboard_score_to_par) = '' THEN 1 ELSE 0 END) AS null_score,
+              SUM(CASE WHEN leaderboard_round_status IS NULL OR TRIM(leaderboard_round_status) = '' THEN 1 ELSE 0 END) AS null_status,
+              SUM(CASE WHEN source_ts IS NULL OR TRIM(source_ts) = '' THEN 1 ELSE 0 END) AS null_ts
+            FROM live_leaderboard
+            """
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if dup_count > 0:
+        return False, f"live_leaderboard: found {dup_count:,} duplicate key rows on (event_id, year, dg_id)"
+
+    if total == 0:
+        return True, "live_leaderboard: table exists but currently has 0 rows"
+
+    if null_ts > 0:
+        return False, f"live_leaderboard: source_ts missing on {null_ts:,}/{total:,} rows"
+
+    return True, (
+        "live_leaderboard: "
+        f"rows={total:,}, null_position={null_pos/total:.1%}, "
+        f"null_score_to_par={null_score/total:.1%}, null_round_status={null_status/total:.1%}"
+    )
+
+
 def main() -> int:
     errors: list[str] = []
 
@@ -113,6 +163,7 @@ def main() -> int:
         check_start_date_coverage(advanced_csv),
         check_advanced_feature_coverage(advanced_csv),
         check_join_inflation(db_path),
+        check_live_leaderboard_integrity(db_path),
     ]
 
     for ok, message in checks:

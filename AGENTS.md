@@ -26,3 +26,5 @@ Keep this file evergreen and lightweight. Put session-specific notes in `scratch
   3. latest current-season available
   4. historical fallback
 - Slider behavior is post-model adjustment (no live model retraining).
+
+Don't run smoke tests unless they are likely to be impacted by the changes made.

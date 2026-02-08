@@ -67,14 +67,35 @@ This repo now includes a current-week board pipeline and UI scaffold with:
 - Player-name search and sortable player board columns
 - American-odds display formatting in board output
 - Expanded factor-stat columns for model transparency
+- Live leaderboard context fields (`position`, `score to par`, `round status`) with explicit `n/a` fallbacks
+- Freshness metadata for leaderboard and odds sources in API payloads and `/golf` event metadata
 
 Current planned board requirements and roadmap are tracked in:
 - `docs/Issues/1. Player_board_improvements.md`
 - `docs/Plans/Issue #1 Plan.md` (implementation and progress tracker)
 - `docs/Plans/Issue #1a Plan.md` (visual/UI polish planning)
 - `docs/Issues/2. Live_leaderboard_and_pre_round_odds.md` (follow-up scope)
+- `docs/Plans/Plan #3 - Live Leaderboard Plan.md` (Issue #2 execution tracker and source of truth for TODO status/notes)
 
-### 1) Rebuild weekly artifacts
+### 1) Refresh live board data (leaderboard + odds) before weekly rebuild
+
+```bash
+python -m src.etl.refresh_live_board_data
+```
+
+Notes:
+- This updates current/next-season tournament rows without a full historical rebuild.
+- Live refresh pulls current-event context from DataGolf live feeds:
+  - predictions: `preds/in-play` (active) or `preds/pre-tournament` (upcoming)
+  - odds: `betting-tools/outrights` (with fair-odds fallback when parsing is empty)
+  - leaderboard context: `historical-raw-data/rounds` with `preds/in-play` fallback for active events
+- `live_leaderboard` is keyed by `(event_id, year, dg_id)` and captures:
+  - `leaderboard_position`
+  - `leaderboard_score_to_par`
+  - `leaderboard_round_status`
+  - `source_ts`
+
+### 2) Rebuild weekly artifacts
 
 ```bash
 python -m src.model.features_alpha
@@ -89,7 +110,7 @@ Outputs:
 - `data/model_artifacts.json`
 - `data/weekly_board.sql`
 
-### 2) Load weekly board into D1
+### 3) Load weekly board into D1
 
 ```bash
 cd workers
@@ -98,7 +119,7 @@ npm run d1:list
 npm run d1:import:weekly
 ```
 
-### 3) Run API + frontend locally
+### 4) Run API + frontend locally
 
 In one terminal:
 ```bash

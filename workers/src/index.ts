@@ -54,7 +54,7 @@ function logit(p: number): number {
 
 async function getCurrentWeek(env: Env) {
   const rows = await env.DB.prepare(
-    "SELECT key, value FROM weekly_meta WHERE key IN ('current_event_id','current_event_year','current_event_name','current_event_start_date','current_event_selection_mode','generated_at')"
+    "SELECT key, value FROM weekly_meta WHERE key IN ('current_event_id','current_event_year','current_event_name','current_event_start_date','current_event_selection_mode','current_event_odds_source_ts','current_event_leaderboard_source_ts','current_event_has_live_leaderboard','generated_at')"
   ).all<{ key: string; value: string }>();
 
   const map = new Map<string, string>();
@@ -66,6 +66,9 @@ async function getCurrentWeek(env: Env) {
     event_name: map.get("current_event_name") ?? "",
     start_date: map.get("current_event_start_date") ?? "",
     selection_mode: map.get("current_event_selection_mode") ?? "",
+    odds_source_ts: map.get("current_event_odds_source_ts") ?? "",
+    leaderboard_source_ts: map.get("current_event_leaderboard_source_ts") ?? "",
+    has_live_leaderboard: (map.get("current_event_has_live_leaderboard") ?? "0") === "1",
     generated_at: map.get("generated_at") ?? "",
   };
 }
@@ -78,7 +81,16 @@ async function getEvents(env: Env) {
       year,
       event_name,
       start_date,
-      GROUP_CONCAT(DISTINCT market) AS markets_csv
+      GROUP_CONCAT(DISTINCT market) AS markets_csv,
+      MAX(odds_source_ts) AS odds_source_ts,
+      MAX(leaderboard_source_ts) AS leaderboard_source_ts,
+      MAX(
+        CASE
+          WHEN leaderboard_position IS NOT NULL OR leaderboard_score_to_par IS NOT NULL OR leaderboard_round_status IS NOT NULL
+          THEN 1
+          ELSE 0
+        END
+      ) AS has_live_leaderboard
     FROM weekly_player_market_features
     GROUP BY event_id, year, event_name, start_date
     ORDER BY year DESC, COALESCE(start_date, '') DESC, event_id DESC
@@ -89,6 +101,9 @@ async function getEvents(env: Env) {
     event_name: string;
     start_date: string | null;
     markets_csv: string | null;
+    odds_source_ts: string | null;
+    leaderboard_source_ts: string | null;
+    has_live_leaderboard: number;
   }>();
 
   return (rows.results ?? []).map((r) => ({
@@ -97,6 +112,9 @@ async function getEvents(env: Env) {
     event_name: r.event_name,
     start_date: r.start_date ?? "",
     markets: (r.markets_csv ?? "").split(",").filter(Boolean).sort(),
+    odds_source_ts: r.odds_source_ts ?? "",
+    leaderboard_source_ts: r.leaderboard_source_ts ?? "",
+    has_live_leaderboard: Number(r.has_live_leaderboard ?? 0) === 1,
   }));
 }
 
@@ -119,6 +137,11 @@ async function getBoardRows(
       dg_id,
       player_name,
       market,
+      leaderboard_position,
+      leaderboard_score_to_par,
+      leaderboard_round_status,
+      leaderboard_source_ts,
+      odds_source_ts,
       odds_used,
       implied_prob,
       value_edge_norm,
@@ -144,6 +167,37 @@ async function getBoardRows(
     .all<Record<string, number | string | null>>();
 
   return rows.results ?? [];
+}
+
+async function getEventFreshness(env: Env, eventId: number, year: number) {
+  const row = await env.DB.prepare(
+    `
+    SELECT
+      MAX(odds_source_ts) AS odds_source_ts,
+      MAX(leaderboard_source_ts) AS leaderboard_source_ts,
+      MAX(
+        CASE
+          WHEN leaderboard_position IS NOT NULL OR leaderboard_score_to_par IS NOT NULL OR leaderboard_round_status IS NOT NULL
+          THEN 1
+          ELSE 0
+        END
+      ) AS has_live_leaderboard
+    FROM weekly_player_market_features
+    WHERE event_id = ?1 AND year = ?2
+    `
+  )
+    .bind(eventId, year)
+    .first<{
+      odds_source_ts: string | null;
+      leaderboard_source_ts: string | null;
+      has_live_leaderboard: number | null;
+    }>();
+
+  return {
+    odds_source_ts: row?.odds_source_ts ?? "",
+    leaderboard_source_ts: row?.leaderboard_source_ts ?? "",
+    has_live_leaderboard: Number(row?.has_live_leaderboard ?? 0) === 1,
+  };
 }
 
 async function getWeights(env: Env, model: ModelKey, market: string) {
@@ -272,8 +326,9 @@ export default {
           };
         });
         output.sort((a, b) => Number(b.base_edge) - Number(a.base_edge));
+        const freshness = await getEventFreshness(env, eventId, year);
 
-        return jsonResponse({ event_id: eventId, year, market, model, rows: output });
+        return jsonResponse({ event_id: eventId, year, market, model, freshness, rows: output });
       }
 
       if (pathname === "/api/board/adjust" && request.method === "POST") {
@@ -288,8 +343,9 @@ export default {
         const weights = await getWeights(env, model, market);
         const sliders = body.sliders ?? {};
         const adjusted = adjustedBoard(rows, sliders, weights);
+        const freshness = await getEventFreshness(env, eventId, year);
 
-        return jsonResponse({ event_id: eventId, year, market, model, rows: adjusted });
+        return jsonResponse({ event_id: eventId, year, market, model, freshness, rows: adjusted });
       }
 
       return jsonResponse({ error: "Not found" }, 404);

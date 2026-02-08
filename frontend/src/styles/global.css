@@ -45,7 +45,26 @@ h1 {
 
 .event-meta {
   color: var(--muted);
-  font-size: 0.92rem;
+  font-size: 0.88rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.meta-primary {
+  font-weight: 600;
+  color: #2e3440;
+}
+
+.meta-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid #d9ceb7;
+  background: #f6eddc;
+  color: #4a4233;
+  padding: 3px 9px;
 }
 
 .grid {

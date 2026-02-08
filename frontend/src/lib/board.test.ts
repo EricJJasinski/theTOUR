@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { filterRowsByPlayer, formatAmericanOdds, sortRows } from "./board";
+import {
+  filterRowsByPlayer,
+  formatAmericanOdds,
+  formatLeaderboardValue,
+  parseLeaderboardPosition,
+  parseScoreToPar,
+  sortRows,
+} from "./board";
 
 describe("formatAmericanOdds", () => {
   it("formats positive odds with plus sign", () => {
@@ -59,5 +66,51 @@ describe("sortRows", () => {
   it("pushes missing numeric values to the bottom", () => {
     const sorted = sortRows(rows, "odds_used", "asc", new Set(["odds_used"]));
     expect(sorted[2].player_name).toBe("C");
+  });
+});
+
+describe("leaderboard helpers", () => {
+  it("formats missing leaderboard values as n/a", () => {
+    expect(formatLeaderboardValue(null)).toBe("n/a");
+    expect(formatLeaderboardValue("")).toBe("n/a");
+    expect(formatLeaderboardValue("T5")).toBe("T5");
+  });
+
+  it("parses leaderboard positions", () => {
+    expect(parseLeaderboardPosition("T2")).toBe(2);
+    expect(parseLeaderboardPosition("10")).toBe(10);
+    expect(parseLeaderboardPosition("CUT")).toBeNull();
+  });
+
+  it("parses score-to-par values", () => {
+    expect(parseScoreToPar("E")).toBe(0);
+    expect(parseScoreToPar("-5")).toBe(-5);
+    expect(parseScoreToPar("+3")).toBe(3);
+    expect(parseScoreToPar("NA")).toBeNull();
+  });
+
+  it("supports parser-backed leaderboard sorting", () => {
+    const input = [
+      { player_name: "A", leaderboard_position: "T10", leaderboard_score_to_par: "-3" },
+      { player_name: "B", leaderboard_position: "2", leaderboard_score_to_par: "-8" },
+      { player_name: "C", leaderboard_position: null, leaderboard_score_to_par: null },
+    ];
+    const sortedPos = sortRows(
+      input,
+      "leaderboard_position",
+      "asc",
+      new Set(["leaderboard_position"]),
+      { leaderboard_position: parseLeaderboardPosition }
+    );
+    expect(sortedPos.map((r) => r.player_name)).toEqual(["B", "A", "C"]);
+
+    const sortedToPar = sortRows(
+      input,
+      "leaderboard_score_to_par",
+      "asc",
+      new Set(["leaderboard_score_to_par"]),
+      { leaderboard_score_to_par: parseScoreToPar }
+    );
+    expect(sortedToPar.map((r) => r.player_name)).toEqual(["B", "A", "C"]);
   });
 });

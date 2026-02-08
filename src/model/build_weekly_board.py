@@ -57,6 +57,7 @@ ADVANCED_FEATURES = [
 ALL_FEATURES = ALPHA_FEATURES + ADVANCED_FEATURES
 MARKETS = ["win", "top_5", "top_10", "top_20", "make_cut"]
 ACTIVE_STATUSES = {"active", "in_progress", "live", "ongoing"}
+COMPLETED_STATUSES = {"completed", "final", "finished"}
 
 # Numerical warnings from linear algebra on sparse/imbalanced markets are noisy
 # and non-fatal for this artifact generation step.
@@ -183,8 +184,39 @@ def build_live_candidates(train_df: pd.DataFrame) -> tuple[pd.DataFrame, dict | 
 
     conn = sqlite3.connect(DB_PATH)
     try:
-        live = pd.read_sql_query(
+        has_live_leaderboard = bool(
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_leaderboard'"
+            ).fetchone()
+        )
+
+        leaderboard_select = (
             """
+              lb.leaderboard_position,
+              lb.leaderboard_score_to_par,
+              lb.leaderboard_round_status,
+              lb.source_ts AS leaderboard_source_ts
+            """
+            if has_live_leaderboard
+            else """
+              NULL AS leaderboard_position,
+              NULL AS leaderboard_score_to_par,
+              NULL AS leaderboard_round_status,
+              NULL AS leaderboard_source_ts
+            """
+        )
+        leaderboard_join = (
+            """
+            LEFT JOIN live_leaderboard lb
+              ON mo.event_id = lb.event_id
+             AND mo.year = lb.year
+             AND mo.dg_id = lb.dg_id
+            """
+            if has_live_leaderboard
+            else ""
+        )
+
+        query = f"""
             SELECT
               mo.event_id,
               mo.year,
@@ -196,12 +228,14 @@ def build_live_candidates(train_df: pd.DataFrame) -> tuple[pd.DataFrame, dict | 
               mo.market,
               mo.open_odds,
               mo.close_odds,
+              COALESCE(mo.close_time, mo.open_time) AS odds_source_ts,
               COALESCE(mo.close_odds, mo.open_odds) AS odds_used,
               dp.win_prob,
               dp.top_5_prob,
               dp.top_10_prob,
               dp.top_20_prob,
-              dp.make_cut_prob
+              dp.make_cut_prob,
+              {leaderboard_select}
             FROM market_odds mo
             JOIN dg_predictions dp
               ON mo.event_id = dp.event_id
@@ -210,11 +244,11 @@ def build_live_candidates(train_df: pd.DataFrame) -> tuple[pd.DataFrame, dict | 
             LEFT JOIN tournaments t
               ON mo.event_id = t.event_id
              AND mo.year = t.season
+            {leaderboard_join}
             WHERE mo.book = 'draftkings'
               AND mo.year >= CAST(strftime('%Y', 'now') AS INTEGER)
-            """,
-            conn,
-        )
+            """
+        live = pd.read_sql_query(query, conn)
     finally:
         conn.close()
 
@@ -240,11 +274,39 @@ def build_live_candidates(train_df: pd.DataFrame) -> tuple[pd.DataFrame, dict | 
     # Normalize status and dates for active/upcoming selection.
     live["status_norm"] = live["status"].astype(str).str.lower().str.strip()
     live["start_date_ts"] = pd.to_datetime(live["start_date"], errors="coerce", utc=True)
+    recent_start = pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=6)
+    likely_active_by_date = (
+        (~live["status_norm"].isin(COMPLETED_STATUSES))
+        & live["start_date_ts"].notna()
+        & (live["start_date_ts"] <= pd.Timestamp.now(tz="UTC").normalize() + pd.Timedelta(days=1))
+        & (live["start_date_ts"] >= recent_start)
+    )
+    live["leaderboard_live_available"] = live["status_norm"].isin(ACTIVE_STATUSES) | likely_active_by_date
+
+    # Product requirement: non-active events should explicitly show leaderboard
+    # unavailable state instead of historical/final rows.
+    for col in [
+        "leaderboard_position",
+        "leaderboard_score_to_par",
+        "leaderboard_round_status",
+        "leaderboard_source_ts",
+    ]:
+        if col in live.columns:
+            live.loc[~live["leaderboard_live_available"], col] = np.nan
 
     event_keys = live[["event_id", "year", "event_name", "start_date", "start_date_ts", "status_norm"]].drop_duplicates()
     today = pd.Timestamp.now(tz="UTC").normalize()
 
     active_events = event_keys[event_keys["status_norm"].isin(ACTIVE_STATUSES)]
+    if active_events.empty:
+        likely_active_events = event_keys[
+            (~event_keys["status_norm"].isin(COMPLETED_STATUSES))
+            & event_keys["start_date_ts"].notna()
+            & (event_keys["start_date_ts"] <= today + pd.Timedelta(days=1))
+            & (event_keys["start_date_ts"] >= (today - pd.Timedelta(days=6)))
+        ]
+        if not likely_active_events.empty:
+            active_events = likely_active_events
     if not active_events.empty:
         chosen = active_events.sort_values(["start_date_ts", "year", "event_id"], na_position="last").iloc[0]
         selection_mode = "active"
@@ -338,6 +400,11 @@ def build_live_candidates(train_df: pd.DataFrame) -> tuple[pd.DataFrame, dict | 
             "start_date",
             "dg_id",
             "player_name",
+            "leaderboard_position",
+            "leaderboard_score_to_par",
+            "leaderboard_round_status",
+            "leaderboard_source_ts",
+            "odds_source_ts",
             "market",
             "odds_used",
             "implied_prob",
@@ -345,12 +412,38 @@ def build_live_candidates(train_df: pd.DataFrame) -> tuple[pd.DataFrame, dict | 
         ]
     ].copy()
 
+    current_event_rows = live[
+        (live["event_id"] == chosen["event_id"]) & (live["year"] == chosen["year"])
+    ].copy()
+    current_odds_ts = None
+    current_leaderboard_ts = None
+    has_live_leaderboard = False
+    if not current_event_rows.empty:
+        odds_ts_series = current_event_rows["odds_source_ts"] if "odds_source_ts" in current_event_rows.columns else pd.Series(dtype=str)
+        leaderboard_ts_series = (
+            current_event_rows["leaderboard_source_ts"]
+            if "leaderboard_source_ts" in current_event_rows.columns
+            else pd.Series(dtype=str)
+        )
+        current_odds_ts = None if odds_ts_series.dropna().empty else str(odds_ts_series.dropna().max())
+        current_leaderboard_ts = (
+            None if leaderboard_ts_series.dropna().empty else str(leaderboard_ts_series.dropna().max())
+        )
+        has_live_leaderboard = bool(
+            current_event_rows["leaderboard_position"].notna().any()
+            or current_event_rows["leaderboard_score_to_par"].notna().any()
+            or current_event_rows["leaderboard_round_status"].notna().any()
+        )
+
     event_info = {
         "event_id": int(chosen["event_id"]),
         "year": int(chosen["year"]),
         "event_name": str(chosen["event_name"]),
         "start_date": None if pd.isna(chosen["start_date"]) else str(chosen["start_date"]),
         "selection_mode": selection_mode,
+        "odds_source_ts": current_odds_ts,
+        "leaderboard_source_ts": current_leaderboard_ts,
+        "has_live_leaderboard": has_live_leaderboard,
     }
     return board, event_info
 
@@ -390,10 +483,18 @@ def main() -> int:
             "event_name": str(chosen["event_name"]),
             "start_date": None if pd.isna(chosen["start_date"]) else str(chosen["start_date"]),
             "selection_mode": "historical_fallback",
+            "odds_source_ts": None,
+            "leaderboard_source_ts": None,
+            "has_live_leaderboard": False,
         }
 
         current_key = int(chosen["year"] * 10000 + chosen["event_id"])
         board_df = df[df["event_sort_key"] == current_key].copy()
+        board_df["leaderboard_position"] = np.nan
+        board_df["leaderboard_score_to_par"] = np.nan
+        board_df["leaderboard_round_status"] = np.nan
+        board_df["leaderboard_source_ts"] = np.nan
+        board_df["odds_source_ts"] = np.nan
         board_df = board_df[
             [
                 "event_id",
@@ -402,6 +503,11 @@ def main() -> int:
                 "start_date",
                 "dg_id",
                 "player_name",
+                "leaderboard_position",
+                "leaderboard_score_to_par",
+                "leaderboard_round_status",
+                "leaderboard_source_ts",
+                "odds_source_ts",
                 "market",
                 "odds_used",
                 "implied_prob",

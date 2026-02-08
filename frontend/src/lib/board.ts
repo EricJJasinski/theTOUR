@@ -1,4 +1,5 @@
 export type SortDirection = "asc" | "desc";
+export type NumericParser = (value: unknown) => number | null;
 
 function isMissing(val: unknown): boolean {
   return val === null || val === undefined || val === "";
@@ -7,6 +8,29 @@ function isMissing(val: unknown): boolean {
 function asNumber(val: unknown): number | null {
   const parsed = Number(val);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function parseLeaderboardPosition(value: unknown): number | null {
+  if (isMissing(value)) return null;
+  const text = String(value).trim().toUpperCase();
+  if (!text) return null;
+  const match = text.match(/^T?(\d+)$/);
+  if (match) return Number(match[1]);
+  return asNumber(text);
+}
+
+export function parseScoreToPar(value: unknown): number | null {
+  if (isMissing(value)) return null;
+  const text = String(value).trim().toUpperCase();
+  if (!text) return null;
+  if (text === "E" || text === "EVEN" || text === "PAR") return 0;
+  return asNumber(text);
+}
+
+export function formatLeaderboardValue(value: unknown): string {
+  if (isMissing(value)) return "n/a";
+  const text = String(value).trim();
+  return text || "n/a";
 }
 
 export function formatAmericanOdds(value: unknown): string {
@@ -30,7 +54,8 @@ export function sortRows<T extends Record<string, unknown>>(
   rows: T[],
   key: string,
   direction: SortDirection,
-  numericKeys: Set<string> = new Set()
+  numericKeys: Set<string> = new Set(),
+  numericParsers: Record<string, NumericParser> = {}
 ): T[] {
   const signed = direction === "asc" ? 1 : -1;
   const numbered = rows.map((row, idx) => ({ row, idx }));
@@ -45,9 +70,10 @@ export function sortRows<T extends Record<string, unknown>>(
     if (aMissing) return 1;
     if (bMissing) return -1;
 
-    if (numericKeys.has(key)) {
-      const an = asNumber(av);
-      const bn = asNumber(bv);
+    if (numericKeys.has(key) || numericParsers[key]) {
+      const parse = numericParsers[key] ?? asNumber;
+      const an = parse(av);
+      const bn = parse(bv);
 
       if (an === null && bn === null) return a.idx - b.idx;
       if (an === null) return 1;

@@ -13,6 +13,7 @@
     "d1:import:backtest": "wrangler d1 execute DB --remote --file ../data/backtest_data.sql"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260204.0",
     "typescript": "^5.5.4",
     "wrangler": "^4.63.0"
   }

@@ -1,6 +1,52 @@
 # Scratchpad - First Big Refactor
 
 ## Changelog
+### 2026-02-08 - Issue #2 Execution (Plan #3)
+- Executed `docs/Plans/Plan #3 - Live Leaderboard Plan.md` across ETL, model export, worker API, frontend, tests, and runbook docs.
+- ETL/data updates:
+  - Added `live_leaderboard` table and indexes in `src/etl/build_database.py`.
+  - Added leaderboard derivation + upsert flow from rounds feed in `load_live_leaderboard_for_event(...)`.
+  - Extended `src/etl/refresh_live_board_data.py` to refresh leaderboard rows alongside predictions/odds.
+  - Added leaderboard integrity/null-rate checks in `src/model/validate_integrity.py`.
+- Weekly artifact updates:
+  - `src/model/build_weekly_board.py` now joins leaderboard + odds freshness fields into board rows and current-event metadata.
+  - `src/model/export_weekly_d1.py` schema now includes:
+    - row fields: `leaderboard_position`, `leaderboard_score_to_par`, `leaderboard_round_status`, `leaderboard_source_ts`, `odds_source_ts`
+    - weekly meta keys: `current_event_odds_source_ts`, `current_event_leaderboard_source_ts`, `current_event_has_live_leaderboard`
+- Worker/API updates:
+  - `workers/src/index.ts` now returns leaderboard/freshness fields in `/api/board` + `/api/board/adjust` payloads.
+  - `/api/week/current` and `/api/week/events` now include freshness/live-availability metadata.
+- Frontend `/golf` updates:
+  - Added leaderboard columns (`Pos`, `To Par`, `Round`) with explicit `n/a` fallback rendering.
+  - Added event metadata freshness chips for leaderboard and odds sources.
+  - Preserved search/sort/slider behavior; added parser-backed sorting for position/to-par.
+- Tooling/testing updates:
+  - Expanded `frontend/src/lib/board.test.ts` to 13 tests including leaderboard fallback/sort behavior.
+  - Added `@cloudflare/workers-types` and updated `workers/tsconfig.json` types target to `@cloudflare/workers-types/latest` for local type-checking.
+- Validation completed:
+  - `python3 -m src.etl.refresh_live_board_data` (leaderboard upserted)
+  - `python3 -m src.model.validate_integrity`
+  - `python3 -m src.model.build_weekly_board`
+  - `python3 -m src.model.export_weekly_d1`
+  - `cd frontend && npm run test`
+  - `cd frontend && npm run build`
+  - `cd workers && npx tsc --noEmit`
+  - Local worker endpoint smoke checks passed for `/api/week/current`, `/api/week/events`, `/api/board`, `/api/board/adjust`.
+- Final behavior adjustment + deploy sync:
+  - Enforced non-active tournament fallback: leaderboard fields are now nulled in weekly board rows unless tournament status is active/live/in-progress.
+  - Revalidated non-active API behavior: completed 2026 events now return `has_live_leaderboard: false` and null leaderboard row fields (frontend shows `n/a`).
+  - Simulated active-event path by overriding status in a copied local DB; confirmed populated leaderboard context and active selection mode.
+  - Executed remote D1 import with updated `data/weekly_board.sql` so remote schema includes leaderboard/freshness columns.
+- Final verification + endpoint audit:
+  - Verified remote D1 `weekly_meta` now points at `WM Phoenix Open` (`event_id=3`, `selection_mode=active`, `has_live_leaderboard=1`).
+  - Verified weekly export artifact has live leaderboard fields for active event and null fallback for non-active events.
+  - Audited DataGolf live endpoints and confirmed there is no websocket/live-stream transport; integration remains poll-based via `preds/in-play`, `preds/pre-tournament`, `preds/live-tournament-stats`, `field-updates`, and `betting-tools/outrights`.
+
+### 2026-02-08 - Issue #2 Plan Source of Truth
+- Added `docs/Plans/Plan #3 - Live Leaderboard Plan.md` with a full execution plan derived from `docs/Issues/2. Live_leaderboard_and_pre_round_odds.md`.
+- Declared `docs/Plans/Plan #3 - Live Leaderboard Plan.md` as the source of truth for Issue #2 TODO status and implementation notes/current thinking.
+- Updated `README.md` roadmap references to include the new Issue #2 plan tracker.
+
 ### 2026-02-08 - Issue Planning
 - Added `docs/Plans/Issue #1 Plan.md` as the execution and progress-tracking source of truth for player board usability work.
 - Added `docs/Issues/2. Live_leaderboard_and_pre_round_odds.md` to capture the requested live leaderboard + pre-round odds follow-up scope.
@@ -58,7 +104,9 @@
 - [x] Complete Issue #1 item 11: user manual browser sign-off on `/golf`.
 - [ ] Execute `docs/Plans/Issue #1a Plan.md` for visual/UI polish.
 - [x] Run `frontend` tests once `vitest` can be installed in the environment.
-- [ ] Implement Issue #2 from `docs/Issues/2. Live_leaderboard_and_pre_round_odds.md` after Issue #1 ships.
+- [x] Create Issue #2 source-of-truth execution plan at `docs/Plans/Plan #3 - Live Leaderboard Plan.md`.
+- [x] Implement Issue #2 from `docs/Issues/2. Live_leaderboard_and_pre_round_odds.md` after Issue #1 ships.
+- [x] Issue #2 final sign-off: active + non-active behavior validated via API/export checks (`n/a` fallback semantics and freshness messaging fields confirmed).
 
 ## Blocked
 - Advanced features currently all null in existing artifact due missing start_date history in source data; fallback temporal sort logic has been introduced but artifacts still need regeneration.

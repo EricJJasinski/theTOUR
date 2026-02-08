@@ -95,6 +95,14 @@ def fetch_pre_tournament_archive(event_id: int, year: int) -> Optional[pd.DataFr
     return df
 
 
+def fetch_pre_tournament_live(tour: str = TOUR) -> Optional[pd.DataFrame]:
+    """Fetch current pre-tournament predictions (upcoming event context)."""
+    return _make_request("preds/pre-tournament", {
+        "tour": tour,
+        "odds_format": "percent",
+    })
+
+
 # =============================================================================
 # Historical Odds
 # =============================================================================
@@ -157,6 +165,36 @@ def fetch_historical_rounds(
     return df
 
 
+def fetch_live_leaderboard(
+    event_id: int,
+    year: int,
+    tour: str = TOUR
+) -> Optional[pd.DataFrame]:
+    """
+    Fetch round-level data used to derive leaderboard context for live-board views.
+
+    This currently uses the same DataGolf rounds feed as historical results and
+    applies transformation downstream to produce leaderboard fields.
+    """
+    return fetch_historical_rounds(event_id, year, tour)
+
+
+def fetch_in_play(tour: str = TOUR) -> Optional[pd.DataFrame]:
+    """Fetch live in-play probabilities for active tournament context."""
+    return _make_request("preds/in-play", {
+        "tour": tour,
+        "odds_format": "percent",
+    })
+
+
+def fetch_live_tournament_stats(tour: str = TOUR, stats: str = "summary") -> Optional[pd.DataFrame]:
+    """Fetch live tournament stats feed (optional enrichment surface)."""
+    return _make_request("preds/live-tournament-stats", {
+        "tour": tour,
+        "stats": stats,
+    })
+
+
 # =============================================================================
 # Historical Rankings
 # =============================================================================
@@ -185,6 +223,43 @@ def fetch_historical_rankings(date: str) -> Optional[pd.DataFrame]:
 def fetch_odds_event_list(tour: str = TOUR) -> Optional[pd.DataFrame]:
     """Fetch list of events that have historical odds data."""
     return _make_request("historical-odds/event-list", {"tour": tour})
+
+
+def fetch_field_updates(tour: str = TOUR) -> Optional[pd.DataFrame]:
+    """Fetch active field updates including WD/status context."""
+    return _make_request("field-updates", {"tour": tour})
+
+
+def fetch_betting_tools_outrights(
+    market: str,
+    tour: str = TOUR,
+    odds_format: str = "american",
+) -> Optional[pd.DataFrame]:
+    """Fetch live outright market feed from DataGolf betting tools."""
+    return _make_request("betting-tools/outrights", {
+        "tour": tour,
+        "market": market,
+        "odds_format": odds_format,
+    })
+
+
+def fetch_all_betting_tools_outrights(
+    markets: List[str] = MARKETS,
+    tour: str = TOUR,
+    odds_format: str = "american",
+) -> pd.DataFrame:
+    """Fetch betting-tools outrights for all configured markets."""
+    all_rows = []
+    for market in markets:
+        df = fetch_betting_tools_outrights(market=market, tour=tour, odds_format=odds_format)
+        if df is not None and not df.empty:
+            if "market" not in df.columns:
+                df = df.copy()
+                df["market"] = market
+            all_rows.append(df)
+    if all_rows:
+        return pd.concat(all_rows, ignore_index=True)
+    return pd.DataFrame()
 
 
 def fetch_raw_data_event_list(tour: str = TOUR) -> Optional[pd.DataFrame]:

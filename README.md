@@ -50,14 +50,76 @@ python -m src.model.export_d1
 npm install -g wrangler
 wrangler login
 
-# Create D1 and import data
+# Create D1 and copy the returned `database_id` into workers/wrangler.toml
 wrangler d1 create golf-betting
-wrangler d1 execute golf-betting --file=./data/backtest_data.sql
 
 # Deploy
-cd workers && wrangler deploy
+cd workers && npm install && npm run d1:import:backtest && npm run deploy
 cd ../frontend && npm run build && wrangler pages deploy ./dist
 ```
+
+## Weekly UI (Model + Sliders)
+
+This repo now includes a current-week board pipeline and UI scaffold with:
+- Model dropdown (`Alpha LR`, `Advanced LR`, `XGBoost`)
+- Market selector (`win`, `top_5`, `top_10`, `top_20`, `make_cut`)
+- Factor sliders with live adjusted probability/edge/rank output
+- Player-name search and sortable player board columns
+- American-odds display formatting in board output
+- Expanded factor-stat columns for model transparency
+
+Current planned board requirements and roadmap are tracked in:
+- `docs/Issues/1. Player_board_improvements.md`
+- `docs/Plans/Issue #1 Plan.md` (implementation and progress tracker)
+- `docs/Plans/Issue #1a Plan.md` (visual/UI polish planning)
+- `docs/Issues/2. Live_leaderboard_and_pre_round_odds.md` (follow-up scope)
+
+### 1) Rebuild weekly artifacts
+
+```bash
+python -m src.model.features_alpha
+python -m src.model.features_advanced
+python -m src.model.validate_integrity
+python -m src.model.build_weekly_board
+python -m src.model.export_weekly_d1
+```
+
+Outputs:
+- `data/current_week_board.csv`
+- `data/model_artifacts.json`
+- `data/weekly_board.sql`
+
+### 2) Load weekly board into D1
+
+```bash
+cd workers
+npm install
+npm run d1:list
+npm run d1:import:weekly
+```
+
+### 3) Run API + frontend locally
+
+In one terminal:
+```bash
+cd workers
+npm install
+npm run dev
+```
+
+In a second terminal:
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:4321/golf`.
+
+API base behavior for `/golf`:
+- If `PUBLIC_API_BASE_URL` is set at frontend build/runtime, requests use that base.
+- Otherwise, localhost dev falls back to `http://127.0.0.1:8787`.
+- In hosted environments, requests default to same-origin paths (`/api/...`).
 
 ## Project Structure
 

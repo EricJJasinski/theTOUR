@@ -148,7 +148,7 @@ def build_features_dataset(db_path: str, markets: list = None) -> pd.DataFrame:
 
     # Feature 2: dg_rank_pct (proxy using win_prob percentile within tournament)
     print("Computing dg_rank_pct...")
-    df['dg_rank_pct'] = df.groupby('event_id')['win_prob'].rank(ascending=False, pct=True)
+    df['dg_rank_pct'] = df.groupby(['event_id', 'year'])['win_prob'].rank(ascending=False, pct=True)
 
     # Feature 3: recent_form (average finish in last 5 events)
     print("Computing recent_form (this may take a few minutes)...")
@@ -211,10 +211,11 @@ def build_features_dataset(db_path: str, markets: list = None) -> pd.DataFrame:
 
     # Feature 6: field_strength (average win_prob of top 30 in field)
     print("Computing field_strength...")
-    field_strength_dict = df.groupby('event_id')['win_prob'].apply(
+    field_strength = df.groupby(['event_id', 'year'])['win_prob'].apply(
         lambda x: x.nlargest(30).mean()
-    ).to_dict()
-    df['field_strength_raw'] = df['event_id'].map(field_strength_dict)
+    )
+    field_strength = field_strength.rename('field_strength_raw').reset_index()
+    df = df.merge(field_strength, on=['event_id', 'year'], how='left')
 
     conn.close()
 

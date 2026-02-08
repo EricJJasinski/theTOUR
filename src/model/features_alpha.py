@@ -59,7 +59,7 @@ def build_rolling_stats_table(conn: sqlite3.Connection) -> None:
                 r.finish_numeric,
                 ROW_NUMBER() OVER (
                     PARTITION BY r.dg_id 
-                    ORDER BY t.start_date, r.event_id
+                    ORDER BY r.year, t.start_date, r.event_id
                 ) as event_seq
             FROM results r
             JOIN tournaments t ON r.event_id = t.event_id AND r.year = t.season
@@ -191,7 +191,7 @@ def build_rolling_stats_table(conn: sqlite3.Connection) -> None:
     """)
     
     # Create index for fast joins
-    cursor.execute("CREATE INDEX idx_rolling_event_player ON player_rolling_stats(event_id, dg_id)")
+    cursor.execute("CREATE INDEX idx_rolling_event_year_player ON player_rolling_stats(event_id, year, dg_id)")
     
     conn.commit()
     
@@ -260,9 +260,9 @@ def build_alpha_features(db_path: str) -> pd.DataFrame:
         right_on=['event_id', 'season'],
         how='left'
     ).merge(
-        rolling_stats[['event_id', 'dg_id', 'sg_total_5', 'sg_trend', 'sg_putt_hot', 
+        rolling_stats[['event_id', 'year', 'dg_id', 'sg_total_5', 'sg_trend', 'sg_putt_hot', 
                        'sg_ott_5', 'sg_putt_5', 'finish_avg_5', 'events_prior']],
-        on=['event_id', 'dg_id'],
+        on=['event_id', 'year', 'dg_id'],
         how='left'
     )
     
@@ -291,10 +291,11 @@ def build_alpha_features(db_path: str) -> pd.DataFrame:
     # Step 5: Compute field_strength
     print("5. Computing field_strength...")
     
-    field_strength = df.groupby('event_id')['win_prob'].apply(
+    field_strength = df.groupby(['event_id', 'year'])['win_prob'].apply(
         lambda x: x.nlargest(min(30, len(x))).mean()
     )
-    df['field_strength_raw'] = df['event_id'].map(field_strength)
+    field_strength = field_strength.rename('field_strength_raw').reset_index()
+    df = df.merge(field_strength, on=['event_id', 'year'], how='left')
     
     # Step 6: Normalize features to 0-1 scale
     print("\n6. Normalizing features...")

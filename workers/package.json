@@ -1,0 +1,19 @@
+{
+  "name": "thetour-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --remote",
+    "dev:local": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "d1:list": "wrangler d1 list",
+    "d1:import:weekly": "wrangler d1 execute DB --remote --file ../data/weekly_board.sql",
+    "d1:import:weekly:local": "wrangler d1 execute DB --file ../data/weekly_board.sql",
+    "d1:import:backtest": "wrangler d1 execute DB --remote --file ../data/backtest_data.sql"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4",
+    "wrangler": "^4.63.0"
+  }
+}

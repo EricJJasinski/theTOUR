@@ -566,13 +566,15 @@ wrangler d1 create golf-betting
 # Update wrangler.toml with database_id from above command
 
 # Import data to D1
-wrangler d1 execute golf-betting --file=./data/backtest_data.sql
+cd workers
+npm install
+wrangler d1 execute DB --remote --file ../data/backtest_data.sql
 
 # Deploy Worker
-cd workers && wrangler deploy
+wrangler deploy
 
 # Build and deploy Astro frontend
-cd frontend && npm run build && wrangler pages deploy ./dist
+cd ../frontend && npm run build && wrangler pages deploy ./dist
 ```
 
 ---

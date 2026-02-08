@@ -1,0 +1,8 @@
+name = "thetour-worker"
+main = "src/index.ts"
+compatibility_date = "2026-02-08"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tour_calendar"
+database_id = "8f72d210-d797-4941-88da-a5938b2ae2da"

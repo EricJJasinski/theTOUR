@@ -189,7 +189,7 @@ def load_players(conn: sqlite3.Connection):
 
 
 def load_tournaments(conn: sqlite3.Connection):
-    """Load tournament data from historical odds event list (more complete than schedule)."""
+    """Load tournament data from odds event list enriched with schedule metadata."""
     logger.info("Loading tournaments from historical odds event list...")
     
     # Use historical odds event list as primary source (has 2019-present)
@@ -206,16 +206,85 @@ def load_tournaments(conn: sqlite3.Connection):
     df = df.rename(columns={
         "calendar_year": "season"
     })
-    
-    # Add missing columns with defaults
+
+    # Try to enrich with schedule metadata (start_date/status/course/etc).
+    logger.info("Enriching tournaments with schedule metadata...")
+    schedule = fetch_all_schedules(SEASONS, TOUR)
+    schedule_enriched = pd.DataFrame()
+    if schedule is not None and not schedule.empty:
+        schedule = schedule.copy()
+
+        # Normalize season column
+        if "season" not in schedule.columns:
+            if "calendar_year" in schedule.columns:
+                schedule["season"] = schedule["calendar_year"]
+            elif "year" in schedule.columns:
+                schedule["season"] = schedule["year"]
+
+        # Normalize optional metadata columns
+        def first_existing(cols, fallback=None):
+            for c in cols:
+                if c in schedule.columns:
+                    return c
+            return fallback
+
+        status_col = first_existing(["status", "event_status", "tournament_status"])
+        completed_col = first_existing(["event_completed", "completed"])
+        start_col = first_existing(["start_date", "event_start_date", "date"])
+        course_col = first_existing(["course", "course_name"])
+        location_col = first_existing(["location", "city"])
+        country_col = first_existing(["country", "country_code"])
+        winner_name_col = first_existing(["winner_name", "winner"])
+        winner_id_col = first_existing(["winner_dg_id", "winner_id", "winner_dg"])
+        event_name_col = first_existing(["event_name", "tournament_name"], "event_name")
+
+        if "event_id" in schedule.columns and "season" in schedule.columns:
+            schedule_enriched = pd.DataFrame({
+                "event_id": schedule["event_id"],
+                "season": schedule["season"],
+                "event_name_sched": schedule[event_name_col] if event_name_col in schedule.columns else None,
+                "start_date": schedule[start_col] if start_col else None,
+                "course": schedule[course_col] if course_col else None,
+                "location": schedule[location_col] if location_col else None,
+                "country": schedule[country_col] if country_col else None,
+                "winner_name": schedule[winner_name_col] if winner_name_col else None,
+                "winner_dg_id": schedule[winner_id_col] if winner_id_col else None,
+            })
+
+            if status_col:
+                schedule_enriched["status"] = schedule[status_col].astype(str).str.lower()
+            elif completed_col:
+                schedule_enriched["status"] = schedule[completed_col].apply(
+                    lambda v: "completed" if bool(v) else "scheduled"
+                )
+            else:
+                schedule_enriched["status"] = None
+
+            schedule_enriched = schedule_enriched.drop_duplicates(subset=["event_id", "season"])
+
+    # Merge odds-based events with schedule metadata when available.
+    if not schedule_enriched.empty:
+        df = df.merge(
+            schedule_enriched,
+            on=["event_id", "season"],
+            how="left"
+        )
+    else:
+        for col in ["event_name_sched", "start_date", "course", "location", "country", "status", "winner_name", "winner_dg_id"]:
+            if col not in df.columns:
+                df[col] = None
+
+    # Fill in required columns
     df["tour"] = TOUR
-    df["start_date"] = None  # Will be updated if we can get it
-    df["course"] = None
-    df["location"] = None
-    df["country"] = None
-    df["status"] = "completed"  # Historical events are all completed
-    df["winner_name"] = None
-    df["winner_dg_id"] = None
+    if "event_name_sched" in df.columns:
+        df["event_name"] = df["event_name_sched"].fillna(df["event_name"])
+    df["start_date"] = df["start_date"] if "start_date" in df.columns else None
+    df["course"] = df["course"] if "course" in df.columns else None
+    df["location"] = df["location"] if "location" in df.columns else None
+    df["country"] = df["country"] if "country" in df.columns else None
+    df["status"] = df["status"].fillna("completed")
+    df["winner_name"] = df["winner_name"] if "winner_name" in df.columns else None
+    df["winner_dg_id"] = df["winner_dg_id"] if "winner_dg_id" in df.columns else None
     
     # Select columns
     tournaments = df[[
@@ -269,6 +338,11 @@ def load_predictions_for_event(conn: sqlite3.Connection, event_id: int, year: in
             cols.append(prob_col)
     
     records = records[cols].copy()
+
+    # Force identifiers from the requested event context.
+    # Some API responses include stale/misaligned year values.
+    records["event_id"] = event_id
+    records["year"] = year
     
     # Insert with conflict handling (ignore duplicates)
     inserted = insert_or_ignore(records, "dg_predictions", conn)
@@ -298,11 +372,10 @@ def load_odds_for_event(conn: sqlite3.Connection, event_id: int, year: int):
         "bet_outcome_numeric": "bet_outcome"
     })
     
-    # Ensure required columns exist
-    if "event_id" not in records.columns:
-        records["event_id"] = event_id
-    if "year" not in records.columns:
-        records["year"] = year
+    # Force identifiers from the requested event context.
+    # Some API responses include stale/misaligned year values.
+    records["event_id"] = event_id
+    records["year"] = year
     
     cols = ["event_id", "year", "dg_id", "player_name", "market", "book",
             "open_odds", "open_time", "close_odds", "close_time", "outcome", "bet_outcome"]

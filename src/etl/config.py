@@ -3,6 +3,7 @@ Configuration for DataGolf API access and ETL settings.
 """
 import os
 from pathlib import Path
+from datetime import datetime
 from dotenv import load_dotenv
 
 # Load environment variables from .env
@@ -25,7 +26,10 @@ DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "golf_betting.db"
 
 # ETL Settings
-SEASONS = list(range(2019, 2026))  # 2019-2025
+# Include current season and next season so the weekly board can show
+# active/upcoming tournaments.
+CURRENT_YEAR = datetime.now().year
+SEASONS = list(range(2019, CURRENT_YEAR + 2))
 TOUR = "pga"
 SPORTSBOOK = "draftkings"
 MARKETS = ["win", "top_5", "top_10", "top_20", "make_cut"]

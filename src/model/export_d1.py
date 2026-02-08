@@ -50,7 +50,7 @@ CREATE TABLE backtest_features (
     bet_outcome INTEGER NOT NULL,
 
     -- Indexes for fast queries
-    UNIQUE(event_id, dg_id, market)
+    UNIQUE(event_id, year, dg_id, market)
 );
 
 CREATE INDEX idx_market ON backtest_features(market);

@@ -95,14 +95,15 @@ def build_features_simple(db_path: str) -> pd.DataFrame:
 
     # Feature 2: dg_rank_pct (using win_prob as proxy for DG ranking)
     print("4. Computing dg_rank_pct...")
-    df['dg_rank_pct'] = df.groupby('event_id')['win_prob'].rank(ascending=False, pct=True)
+    df['dg_rank_pct'] = df.groupby(['event_id', 'year'])['win_prob'].rank(ascending=False, pct=True)
 
     # Feature 3: field_strength (average win_prob of top 30 in field)
     print("5. Computing field_strength...")
-    field_strength = df.groupby('event_id')['win_prob'].apply(
+    field_strength = df.groupby(['event_id', 'year'])['win_prob'].apply(
         lambda x: x.nlargest(min(30, len(x))).mean()
     )
-    df['field_strength_raw'] = df['event_id'].map(field_strength)
+    field_strength = field_strength.rename('field_strength_raw').reset_index()
+    df = df.merge(field_strength, on=['event_id', 'year'], how='left')
 
     conn.close()
 

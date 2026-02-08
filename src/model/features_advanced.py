@@ -50,11 +50,18 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
     print(f"   Tournaments: {len(tournaments):,}")
     print(f"   Results: {len(results):,}")
     
-    # CRITICAL: Merge start_date from tournaments into df_alpha (it's missing!)
+    # Build deterministic temporal key.
+    # start_date is often missing in the current DB, so use season/event_id fallback ordering.
+    tournaments['event_sort_key'] = (
+        tournaments['season'].fillna(0).astype(int) * 10000 +
+        tournaments['event_id'].fillna(0).astype(int)
+    )
+
+    # Merge tournament metadata into df_alpha.
     print("\n2a. Merging start_date from tournaments...")
-    df_alpha = df_alpha.drop(columns=['start_date'], errors='ignore')  # Remove empty column
+    df_alpha = df_alpha.drop(columns=['start_date', 'course', 'event_sort_key'], errors='ignore')
     df_alpha = df_alpha.merge(
-        tournaments[['event_id', 'season', 'start_date']],
+        tournaments[['event_id', 'season', 'start_date', 'course', 'event_sort_key']],
         left_on=['event_id', 'year'],
         right_on=['event_id', 'season'],
         how='left'
@@ -64,15 +71,58 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
     # Convert dates to datetime for proper comparison
     df_alpha['start_date'] = pd.to_datetime(df_alpha['start_date'], errors='coerce')
     print(f"   Records with valid start_date: {df_alpha['start_date'].notna().sum():,}")
+
+    # Fast fallback path: if event dates are unavailable in source data, build
+    # deterministic proxy advanced features from existing alpha signals so the
+    # weekly UI remains operational. This avoids hours-long O(n^2) loops on data
+    # where temporal course-level history cannot be reconstructed.
+    if df_alpha['start_date'].notna().sum() == 0:
+        print("\n3. No start_date coverage detected; generating proxy advanced features...")
+
+        # Proxy raw features
+        df_alpha['sg_peak_5'] = df_alpha['sg_total_5']
+        df_alpha['sg_volatility'] = (df_alpha['sg_trend_norm'] - 0.5).abs() * 2
+        df_alpha['sg_weighted_recent'] = (
+            0.7 * df_alpha['sg_total_5_norm'] + 0.3 * df_alpha['sg_trend_norm']
+        ).clip(0, 1)
+        df_alpha['course_history_sg'] = df_alpha['sg_total_5']
+        df_alpha['course_fit_score'] = (
+            0.5 * df_alpha['sg_total_5_norm'] + 0.5 * df_alpha['field_strength_norm']
+        ).clip(0, 1)
+        df_alpha['closing_ability'] = (
+            0.6 * df_alpha['sg_total_5_norm'] + 0.4 * df_alpha['sg_trend_norm']
+        ).clip(0, 1)
+
+        # Proxy normalized features
+        df_alpha['sg_peak_5_norm'] = df_alpha['sg_total_5_norm']
+        df_alpha['sg_volatility_norm'] = df_alpha['sg_volatility'].clip(0, 1)
+        df_alpha['sg_weighted_recent_norm'] = df_alpha['sg_weighted_recent'].clip(0, 1)
+        df_alpha['course_history_sg_norm'] = df_alpha['sg_total_5_norm']
+        df_alpha['course_fit_score_norm'] = df_alpha['course_fit_score'].clip(0, 1)
+        df_alpha['closing_ability_norm'] = df_alpha['closing_ability'].clip(0, 1)
+
+        print("\n============================================================")
+        print("ADVANCED FEATURE ENGINEERING COMPLETE (PROXY MODE)")
+        print("============================================================")
+        print(f"Total records: {len(df_alpha):,}")
+        print("Proxy mode reason: start_date was null for all rows in source data.")
+
+        return df_alpha
     
-    # Merge results with tournaments to get dates and course
+    # Merge results with tournaments to get dates, course, and temporal sort key
     results_with_dates = results.merge(
-        tournaments[['event_id', 'season', 'start_date', 'course']],
+        tournaments[['event_id', 'season', 'start_date', 'course', 'event_sort_key']],
         left_on=['event_id', 'year'],
         right_on=['event_id', 'season'],
         how='left'
     )
     results_with_dates['start_date'] = pd.to_datetime(results_with_dates['start_date'], errors='coerce')
+    results_with_dates['event_sort_key'] = results_with_dates['event_sort_key'].fillna(
+        results_with_dates['year'].fillna(0).astype(int) * 10000 + results_with_dates['event_id'].fillna(0).astype(int)
+    )
+    df_alpha['event_sort_key'] = df_alpha['event_sort_key'].fillna(
+        df_alpha['year'].fillna(0).astype(int) * 10000 + df_alpha['event_id'].fillna(0).astype(int)
+    )
     
     # Sort by player and date for window functions
     results_with_dates = results_with_dates.sort_values(['dg_id', 'start_date', 'event_id'])
@@ -87,13 +137,13 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
         if idx % 20000 == 0 and idx > 0:
             print(f"      Processed {idx:,} / {len(df_alpha):,} records...")
         
-        if pd.isna(row['start_date']):
+        if pd.isna(row['event_sort_key']):
             peak_features.append(np.nan)
             continue
             
         player_history = results_with_dates[
             (results_with_dates['dg_id'] == row['dg_id']) &
-            (results_with_dates['start_date'] < row['start_date'])
+            (results_with_dates['event_sort_key'] < row['event_sort_key'])
         ].tail(5)
         
         if len(player_history) > 0 and player_history['sg_total'].notna().any():
@@ -113,13 +163,13 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
         if idx % 20000 == 0 and idx > 0:
             print(f"      Processed {idx:,} / {len(df_alpha):,} records...")
         
-        if pd.isna(row['start_date']):
+        if pd.isna(row['event_sort_key']):
             volatility_features.append(np.nan)
             continue
             
         player_history = results_with_dates[
             (results_with_dates['dg_id'] == row['dg_id']) &
-            (results_with_dates['start_date'] < row['start_date'])
+            (results_with_dates['event_sort_key'] < row['event_sort_key'])
         ].tail(10)
         
         if len(player_history) >= 3 and player_history['sg_total'].notna().sum() >= 3:
@@ -140,13 +190,13 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
         if idx % 20000 == 0 and idx > 0:
             print(f"      Processed {idx:,} / {len(df_alpha):,} records...")
         
-        if pd.isna(row['start_date']):
+        if pd.isna(row['event_sort_key']):
             weighted_features.append(np.nan)
             continue
             
         player_history = results_with_dates[
             (results_with_dates['dg_id'] == row['dg_id']) &
-            (results_with_dates['start_date'] < row['start_date'])
+            (results_with_dates['event_sort_key'] < row['event_sort_key'])
         ].tail(4)
         
         if len(player_history) >= 2:
@@ -174,23 +224,17 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
         if idx % 20000 == 0 and idx > 0:
             print(f"      Processed {idx:,} / {len(df_alpha):,} records...")
         
-        if pd.isna(row['start_date']):
+        if pd.isna(row['event_sort_key']):
             course_history_features.append(np.nan)
             continue
-            
-        # Get current event course
-        current_event = tournaments[
-            (tournaments['event_id'] == row['event_id']) &
-            (tournaments['season'] == row['year'])
-        ]
         
-        if len(current_event) > 0 and pd.notna(current_event.iloc[0]['course']):
-            course_name = current_event.iloc[0]['course']
+        if pd.notna(row['course']):
+            course_name = row['course']
             
             # Get player's history at this course
             course_history = results_with_dates[
                 (results_with_dates['dg_id'] == row['dg_id']) &
-                (results_with_dates['start_date'] < row['start_date']) &
+                (results_with_dates['event_sort_key'] < row['event_sort_key']) &
                 (results_with_dates['course'] == course_name)
             ]
             
@@ -208,21 +252,9 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
     # Feature 5: course_fit_score (simplified - player SG profile × course avg SG profile)
     print("   Computing course_fit_score...")
     
-    # First, compute course profiles (what SG categories matter for top finishers)
-    course_profiles = {}
-    
-    for course in results_with_dates['course'].dropna().unique():
-        course_results = results_with_dates[results_with_dates['course'] == course]
-        if len(course_results) >= 20:  # Need enough data
-            top_finishers = course_results[course_results['finish_numeric'] <= 20]
-            if len(top_finishers) >= 10:
-                course_profiles[course] = {
-                    'sg_ott_avg': top_finishers['sg_ott'].mean() if top_finishers['sg_ott'].notna().any() else 0,
-                    'sg_app_avg': top_finishers['sg_app'].mean() if top_finishers['sg_app'].notna().any() else 0,
-                    'sg_putt_avg': top_finishers['sg_putt'].mean() if top_finishers['sg_putt'].notna().any() else 0,
-                }
-    
-    print(f"      Computed profiles for {len(course_profiles)} courses")
+    # IMPORTANT: Build course profiles using only historical events before each row's event.
+    # Cache by (course, event_sort_key) to avoid recomputation for each player row.
+    course_profile_cache = {}
     
     fit_scores = []
     
@@ -230,33 +262,44 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
         if idx % 20000 == 0 and idx > 0:
             print(f"      Processed {idx:,} / {len(df_alpha):,} records...")
         
-        if pd.isna(row['start_date']):
+        if pd.isna(row['event_sort_key']):
             fit_scores.append(np.nan)
             continue
-            
-        current_event = tournaments[
-            (tournaments['event_id'] == row['event_id']) &
-            (tournaments['season'] == row['year'])
-        ]
         
-        if len(current_event) > 0 and pd.notna(current_event.iloc[0]['course']):
-            course_name = current_event.iloc[0]['course']
-            
-            if course_name in course_profiles:
+        if pd.notna(row['course']):
+            course_name = row['course']
+            row_sort_key = int(row['event_sort_key'])
+            cache_key = (course_name, row_sort_key)
+
+            if cache_key not in course_profile_cache:
+                historical_course_results = results_with_dates[
+                    (results_with_dates['course'] == course_name) &
+                    (results_with_dates['event_sort_key'] < row_sort_key) &
+                    (results_with_dates['finish_numeric'] <= 20)
+                ]
+                if len(historical_course_results) >= 10:
+                    course_profile_cache[cache_key] = {
+                        'sg_ott_avg': historical_course_results['sg_ott'].mean() if historical_course_results['sg_ott'].notna().any() else 0,
+                        'sg_app_avg': historical_course_results['sg_app'].mean() if historical_course_results['sg_app'].notna().any() else 0,
+                        'sg_putt_avg': historical_course_results['sg_putt'].mean() if historical_course_results['sg_putt'].notna().any() else 0,
+                    }
+                else:
+                    course_profile_cache[cache_key] = None
+
+            course_profile = course_profile_cache[cache_key]
+            if course_profile is not None:
                 player_history = results_with_dates[
                     (results_with_dates['dg_id'] == row['dg_id']) &
-                    (results_with_dates['start_date'] < row['start_date'])
+                    (results_with_dates['event_sort_key'] < row_sort_key)
                 ].tail(10)
-                
+
                 if len(player_history) >= 5:
                     player_profile = {
                         'sg_ott': player_history['sg_ott'].mean() if player_history['sg_ott'].notna().any() else 0,
                         'sg_app': player_history['sg_app'].mean() if player_history['sg_app'].notna().any() else 0,
                         'sg_putt': player_history['sg_putt'].mean() if player_history['sg_putt'].notna().any() else 0,
                     }
-                    
-                    course_profile = course_profiles[course_name]
-                    
+
                     fit_score = (
                         player_profile['sg_ott'] * course_profile['sg_ott_avg'] +
                         player_profile['sg_app'] * course_profile['sg_app_avg'] +
@@ -281,13 +324,13 @@ def build_advanced_features(db_path: str, alpha_features_path: str) -> pd.DataFr
         if idx % 20000 == 0 and idx > 0:
             print(f"      Processed {idx:,} / {len(df_alpha):,} records...")
         
-        if pd.isna(row['start_date']):
+        if pd.isna(row['event_sort_key']):
             closing_features.append(np.nan)
             continue
             
         top_finishes = results_with_dates[
             (results_with_dates['dg_id'] == row['dg_id']) &
-            (results_with_dates['start_date'] < row['start_date']) &
+            (results_with_dates['event_sort_key'] < row['event_sort_key']) &
             (results_with_dates['finish_numeric'] <= 20) &
             (results_with_dates['finish_numeric'].notna())
         ]

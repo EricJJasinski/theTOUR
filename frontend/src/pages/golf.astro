@@ -1,0 +1,567 @@
+---
+import Layout from "../layouts/Layout.astro";
+const publicApiBaseUrl = String(import.meta.env.PUBLIC_API_BASE_URL ?? "");
+---
+
+<Layout title="theTOUR Weekly Board">
+  <main data-api-base={publicApiBaseUrl}>
+    <div class="topbar">
+      <div>
+        <h1>theTOUR Weekly Model Board</h1>
+        <div class="event-meta" id="eventMeta">Loading event...</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <aside class="card controls">
+        <div class="controls-row">
+          <label for="modelSelect">Model</label>
+          <select id="modelSelect">
+            <option value="alpha_lr">Alpha LR</option>
+            <option value="advanced_lr">Advanced LR</option>
+            <option value="xgboost">XGBoost</option>
+          </select>
+        </div>
+
+        <div class="controls-row">
+          <label for="eventSelect">Tournament</label>
+          <select id="eventSelect"></select>
+        </div>
+
+        <div class="controls-row">
+          <label for="marketSelect">Market</label>
+          <select id="marketSelect">
+            <option value="win">win</option>
+            <option value="top_5">top_5</option>
+            <option value="top_10">top_10</option>
+            <option value="top_20">top_20</option>
+            <option value="make_cut">make_cut</option>
+          </select>
+        </div>
+
+        <div class="controls-row">
+          <button id="resetBtn" class="secondary" type="button">Reset Sliders</button>
+        </div>
+
+        <div class="slider-list" id="sliderList"></div>
+        <div class="status" id="statusText">Waiting for data...</div>
+      </aside>
+
+      <section class="card table-wrap">
+        <div class="table-tools">
+          <label for="searchInput">Search Player</label>
+          <input id="searchInput" type="text" placeholder="Type a player name..." />
+        </div>
+        <table>
+          <thead>
+            <tr id="headRow"></tr>
+          </thead>
+          <tbody id="rowsBody"></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+
+  <script type="module">
+    const API_BASE_FROM_ENV = String(document.querySelector("main")?.dataset.apiBase || "");
+    function isMissing(val) {
+      return val === null || val === undefined || val === "";
+    }
+
+    function asNumber(val) {
+      const parsed = Number(val);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+
+    function formatAmericanOdds(value) {
+      const odds = asNumber(value);
+      if (odds === null || odds === 0) return "--";
+      const rounded = Math.round(odds);
+      if (rounded === 100) return "EVEN";
+      if (rounded > 0) return `+${rounded}`;
+      return `${rounded}`;
+    }
+
+    function filterRowsByPlayer(rows, query) {
+      const q = String(query || "").trim().toLowerCase();
+      if (!q) return rows.slice();
+      return rows.filter((row) => String(row.player_name ?? "").toLowerCase().includes(q));
+    }
+
+    function sortRows(rows, key, direction, numericKeys = new Set()) {
+      const signed = direction === "asc" ? 1 : -1;
+      const numbered = rows.map((row, idx) => ({ row, idx }));
+
+      numbered.sort((a, b) => {
+        const av = a.row[key];
+        const bv = b.row[key];
+        const aMissing = isMissing(av);
+        const bMissing = isMissing(bv);
+
+        if (aMissing && bMissing) return a.idx - b.idx;
+        if (aMissing) return 1;
+        if (bMissing) return -1;
+
+        if (numericKeys.has(key)) {
+          const an = asNumber(av);
+          const bn = asNumber(bv);
+          if (an === null && bn === null) return a.idx - b.idx;
+          if (an === null) return 1;
+          if (bn === null) return -1;
+          if (an === bn) return a.idx - b.idx;
+          return an > bn ? signed : -signed;
+        }
+
+        const aText = String(av).toLowerCase();
+        const bText = String(bv).toLowerCase();
+        if (aText === bText) return a.idx - b.idx;
+        return aText > bText ? signed : -signed;
+      });
+
+      return numbered.map((item) => item.row);
+    }
+
+    const NUMERIC_SORT_KEYS = new Set([
+      "display_rank",
+      "odds_used",
+      "implied_prob",
+      "base_prob",
+      "adjusted_prob",
+      "base_edge",
+      "adjusted_edge",
+      "edge_delta",
+      "value_edge_norm",
+      "sg_total_5_norm",
+      "sg_trend_norm",
+      "sg_putt_hot_norm",
+      "field_strength_norm",
+      "sg_peak_5_norm",
+      "sg_volatility_norm",
+      "sg_weighted_recent_norm",
+      "course_history_sg_norm",
+      "course_fit_score_norm",
+      "closing_ability_norm",
+    ]);
+
+    const COLUMN_DEFS = [
+      { key: "display_rank", label: "Rank", sortable: true, render: (row) => String(row.display_rank ?? "--") },
+      { key: "player_name", label: "Player", sortable: true, render: (row) => String(row.player_name ?? "--") },
+      { key: "odds_used", label: "Odds", sortable: true, render: (row) => formatAmericanOdds(row.odds_used) },
+      { key: "implied_prob", label: "Implied %", sortable: true, render: (row) => pct(row.implied_prob) },
+      { key: "base_prob", label: "Base %", sortable: true, render: (row) => pct(row.base_prob) },
+      { key: "adjusted_prob", label: "Adj %", sortable: true, render: (row) => pct(row.adjusted_prob ?? row.base_prob) },
+      { key: "base_edge", label: "Base Edge", sortable: true, render: (row) => signedPct(row.base_edge) },
+      { key: "adjusted_edge", label: "Adj Edge", sortable: true, render: (row) => signedPct(row.adjusted_edge ?? row.base_edge) },
+      { key: "edge_delta", label: "Delta", sortable: true, render: (row) => signedPct(row.edge_delta ?? 0), className: (row) => deltaClass(row.edge_delta ?? 0) },
+      { key: "value_edge_norm", label: "Value Edge F", sortable: true, render: (row) => pct(row.value_edge_norm) },
+      { key: "sg_total_5_norm", label: "SG Total 5", sortable: true, render: (row) => pct(row.sg_total_5_norm) },
+      { key: "sg_trend_norm", label: "SG Trend", sortable: true, render: (row) => pct(row.sg_trend_norm) },
+      { key: "sg_putt_hot_norm", label: "Putt Hot", sortable: true, render: (row) => pct(row.sg_putt_hot_norm) },
+      { key: "field_strength_norm", label: "Field Str", sortable: true, render: (row) => pct(row.field_strength_norm) },
+      { key: "sg_peak_5_norm", label: "SG Peak 5", sortable: true, render: (row) => pct(row.sg_peak_5_norm) },
+      { key: "sg_volatility_norm", label: "SG Vol", sortable: true, render: (row) => pct(row.sg_volatility_norm) },
+      { key: "sg_weighted_recent_norm", label: "SG Wtd", sortable: true, render: (row) => pct(row.sg_weighted_recent_norm) },
+      { key: "course_history_sg_norm", label: "Course Hist", sortable: true, render: (row) => pct(row.course_history_sg_norm) },
+      { key: "course_fit_score_norm", label: "Course Fit", sortable: true, render: (row) => pct(row.course_fit_score_norm) },
+      { key: "closing_ability_norm", label: "Closing", sortable: true, render: (row) => pct(row.closing_ability_norm) },
+    ];
+
+    const state = {
+      apiBase: "",
+      week: null,
+      currentWeekKey: "",
+      currentSelectionMode: "",
+      events: [],
+      model: "alpha_lr",
+      market: "win",
+      sliders: {},
+      factors: [],
+      rowsRaw: [],
+      searchQuery: "",
+      sortKey: "adjusted_edge",
+      sortDirection: "desc",
+      timer: null,
+    };
+
+    const el = {
+      modelSelect: document.getElementById("modelSelect"),
+      eventSelect: document.getElementById("eventSelect"),
+      marketSelect: document.getElementById("marketSelect"),
+      sliderList: document.getElementById("sliderList"),
+      rowsBody: document.getElementById("rowsBody"),
+      headRow: document.getElementById("headRow"),
+      searchInput: document.getElementById("searchInput"),
+      eventMeta: document.getElementById("eventMeta"),
+      statusText: document.getElementById("statusText"),
+      resetBtn: document.getElementById("resetBtn"),
+    };
+
+    function resolveApiBase() {
+      const envBase = API_BASE_FROM_ENV.trim().replace(/\/+$/, "");
+      if (envBase) return envBase;
+
+      const host = window.location.hostname;
+      if (host === "localhost" || host === "127.0.0.1") {
+        return "http://127.0.0.1:8787";
+      }
+      return "";
+    }
+
+    function pct(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return "--";
+      return `${(n * 100).toFixed(1)}%`;
+    }
+
+    function signedPct(v) {
+      const n = Number(v) * 100;
+      if (!Number.isFinite(n)) return "--";
+      return `${n >= 0 ? "+" : ""}${n.toFixed(1)}%`;
+    }
+
+    function deltaClass(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return "";
+      if (n > 0) return "delta-up";
+      if (n < 0) return "delta-down";
+      return "";
+    }
+
+    async function fetchJSON(path, opts = {}) {
+      const url = state.apiBase ? `${state.apiBase}${path}` : path;
+      const res = await fetch(url, opts);
+      if (!res.ok) {
+        throw new Error(`Request failed: ${res.status}`);
+      }
+      return res.json();
+    }
+
+    function setStatus(msg) {
+      el.statusText.textContent = msg;
+    }
+
+    function debounceAdjust() {
+      if (state.timer) clearTimeout(state.timer);
+      state.timer = setTimeout(loadAdjustedBoard, 120);
+    }
+
+    function formatEventLabel(event) {
+      const datePart = event.start_date ? event.start_date : "date TBD";
+      return `${event.year} - ${event.event_name} (${datePart})`;
+    }
+
+    function normalizeBoardRows(rows) {
+      return (rows || []).map((row) => ({
+        ...row,
+        display_rank: Number(row.adjusted_rank ?? row.base_rank ?? 0),
+      }));
+    }
+
+    function renderHead() {
+      el.headRow.innerHTML = "";
+      for (const col of COLUMN_DEFS) {
+        const th = document.createElement("th");
+        if (!col.sortable) {
+          th.textContent = col.label;
+          el.headRow.appendChild(th);
+          continue;
+        }
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sort-btn";
+        btn.dataset.sortKey = col.key;
+        btn.textContent = col.label;
+        btn.addEventListener("click", () => onSort(col.key));
+        th.appendChild(btn);
+        el.headRow.appendChild(th);
+      }
+      updateSortIndicators();
+    }
+
+    function updateSortIndicators() {
+      const buttons = el.headRow.querySelectorAll(".sort-btn");
+      for (const btn of buttons) {
+        const isActive = btn.dataset.sortKey === state.sortKey;
+        btn.classList.toggle("sorted-asc", isActive && state.sortDirection === "asc");
+        btn.classList.toggle("sorted-desc", isActive && state.sortDirection === "desc");
+        btn.setAttribute(
+          "aria-sort",
+          isActive ? (state.sortDirection === "asc" ? "ascending" : "descending") : "none"
+        );
+      }
+    }
+
+    function onSort(nextKey) {
+      if (state.sortKey === nextKey) {
+        state.sortDirection = state.sortDirection === "asc" ? "desc" : "asc";
+      } else {
+        state.sortKey = nextKey;
+        state.sortDirection = NUMERIC_SORT_KEYS.has(nextKey) ? "desc" : "asc";
+      }
+      applyView();
+    }
+
+    function renderRows(rows) {
+      el.rowsBody.innerHTML = "";
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        const cells = COLUMN_DEFS.map((col) => {
+          const className = col.className ? col.className(row) : "";
+          return `<td class="${className}">${col.render(row)}</td>`;
+        }).join("");
+        tr.innerHTML = cells;
+        el.rowsBody.appendChild(tr);
+      }
+    }
+
+    function applyView() {
+      let rows = filterRowsByPlayer(state.rowsRaw, state.searchQuery);
+      rows = sortRows(rows, state.sortKey, state.sortDirection, NUMERIC_SORT_KEYS);
+      renderRows(rows);
+      updateSortIndicators();
+
+      const mode = humanSelectionMode(state.week?.selection_mode);
+      const modeText = mode ? ` | mode: ${mode}` : "";
+      setStatus(`Loaded ${rows.length} rows for ${state.market} (${state.model})${modeText}`);
+    }
+
+    function renderSliders() {
+      el.sliderList.innerHTML = "";
+      state.factors.forEach((factor) => {
+        const wrap = document.createElement("div");
+        wrap.className = "slider-row";
+
+        const value = state.sliders[factor.factor_key] ?? Number(factor.default_value ?? 0);
+        wrap.innerHTML = `
+          <div class="slider-head">
+            <strong>${factor.display_name}</strong>
+            <span id="v-${factor.factor_key}">${(value * 100).toFixed(0)}%</span>
+          </div>
+          <input type="range" min="${factor.min_value}" max="${factor.max_value}" step="0.01" value="${value}" data-factor="${factor.factor_key}" />
+          <div class="slider-help">${factor.description}</div>
+        `;
+
+        const slider = wrap.querySelector("input[type='range']");
+        slider.addEventListener("input", (e) => {
+          const target = e.target;
+          const factorKey = target.dataset.factor;
+          const nextVal = Number(target.value);
+          state.sliders[factorKey] = nextVal;
+          document.getElementById(`v-${factorKey}`).textContent = `${(nextVal * 100).toFixed(0)}%`;
+          debounceAdjust();
+        });
+
+        el.sliderList.appendChild(wrap);
+      });
+    }
+
+    async function loadAdjustedBoard() {
+      if (!state.week) return;
+      setStatus("Updating board...");
+
+      const payload = {
+        event_id: state.week.event_id,
+        year: state.week.year,
+        market: state.market,
+        model: state.model,
+        sliders: state.sliders,
+        limit: 200,
+      };
+
+      const data = await fetchJSON("/api/board/adjust", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      state.rowsRaw = normalizeBoardRows(data.rows || []);
+      applyView();
+    }
+
+    async function loadFactors() {
+      const data = await fetchJSON(`/api/factors?model=${state.model}`);
+      state.factors = data.factors || [];
+      const next = {};
+      for (const factor of state.factors) {
+        next[factor.factor_key] = state.sliders[factor.factor_key] ?? Number(factor.default_value ?? 0);
+      }
+      state.sliders = next;
+      renderSliders();
+    }
+
+    function humanSelectionMode(mode) {
+      if (!mode) return "";
+      if (mode === "active") return "active";
+      if (mode === "next") return "next";
+      if (mode === "latest_current_season_available") return "latest current-season available";
+      if (mode === "historical_fallback") return "historical fallback";
+      if (mode === "manual_selection") return "manual selection";
+      return String(mode).replace(/_/g, " ");
+    }
+
+    function renderEventMeta() {
+      if (!state.week) {
+        el.eventMeta.textContent = "No tournament selected";
+        return;
+      }
+      const datePart = state.week.start_date || "date TBD";
+      const mode = humanSelectionMode(state.week.selection_mode);
+      const modePart = mode ? ` | Selection: ${mode}` : "";
+      el.eventMeta.textContent = `${state.week.event_name} (${state.week.year}) - ${datePart}${modePart}`;
+    }
+
+    function renderEventSelect() {
+      el.eventSelect.innerHTML = "";
+      for (const event of state.events) {
+        const opt = document.createElement("option");
+        opt.value = `${event.event_id}:${event.year}`;
+        opt.textContent = formatEventLabel(event);
+        el.eventSelect.appendChild(opt);
+      }
+      if (state.week) {
+        el.eventSelect.value = `${state.week.event_id}:${state.week.year}`;
+      }
+    }
+
+    function applyMarketsForCurrentEvent() {
+      const fallback = ["win", "top_5", "top_10", "top_20", "make_cut"];
+      const event = state.events.find((e) => e.event_id === state.week?.event_id && e.year === state.week?.year);
+      const markets = event?.markets?.length ? event.markets : fallback;
+      el.marketSelect.innerHTML = "";
+      for (const market of markets) {
+        const opt = document.createElement("option");
+        opt.value = market;
+        opt.textContent = market;
+        el.marketSelect.appendChild(opt);
+      }
+      if (!markets.includes(state.market)) {
+        state.market = markets[0];
+      }
+      el.marketSelect.value = state.market;
+    }
+
+    async function bootstrap() {
+      state.apiBase = resolveApiBase();
+
+      const fallbackModels = [
+        { model_key: "alpha_lr", display_name: "Alpha LR" },
+        { model_key: "advanced_lr", display_name: "Advanced LR" },
+        { model_key: "xgboost", display_name: "XGBoost" },
+      ];
+
+      const [weekResp, modelsResp, eventsResp] = await Promise.allSettled([
+        fetchJSON("/api/week/current"),
+        fetchJSON("/api/models"),
+        fetchJSON("/api/week/events"),
+      ]);
+
+      if (weekResp.status !== "fulfilled") {
+        throw new Error(`Unable to reach API at ${state.apiBase}. ${weekResp.reason?.message || ""}`.trim());
+      }
+
+      const weekData = weekResp.value;
+      const modelsData = modelsResp.status === "fulfilled" ? modelsResp.value : { models: fallbackModels };
+      const eventsData = eventsResp.status === "fulfilled" ? eventsResp.value : { events: [] };
+
+      state.week = weekData.week || null;
+      state.currentSelectionMode = state.week?.selection_mode || "";
+      state.currentWeekKey = state.week ? `${state.week.event_id}:${state.week.year}` : "";
+      state.events = eventsData.events || [];
+      if (!state.events.length && state.week) {
+        state.events = [{
+          event_id: state.week.event_id,
+          year: state.week.year,
+          event_name: state.week.event_name,
+          start_date: state.week.start_date,
+          markets: weekData.markets || ["win", "top_5", "top_10", "top_20", "make_cut"],
+        }];
+      }
+
+      if (!state.week && state.events.length) {
+        const first = state.events[0];
+        state.week = {
+          event_id: first.event_id,
+          year: first.year,
+          event_name: first.event_name,
+          start_date: first.start_date,
+          selection_mode: "",
+          generated_at: "",
+        };
+      }
+
+      renderHead();
+      renderEventSelect();
+      renderEventMeta();
+
+      el.modelSelect.innerHTML = "";
+      const models = modelsData.models?.length ? modelsData.models : fallbackModels;
+      for (const model of models) {
+        const opt = document.createElement("option");
+        opt.value = model.model_key;
+        opt.textContent = model.display_name;
+        el.modelSelect.appendChild(opt);
+      }
+      if (!models.some((m) => m.model_key === state.model)) {
+        state.model = models[0]?.model_key || "alpha_lr";
+      }
+      el.modelSelect.value = state.model;
+
+      state.market = weekData.markets?.[0] || state.market || "win";
+      applyMarketsForCurrentEvent();
+      await loadFactors();
+      await loadAdjustedBoard();
+    }
+
+    el.searchInput.addEventListener("input", () => {
+      state.searchQuery = el.searchInput.value || "";
+      applyView();
+    });
+
+    el.modelSelect.addEventListener("change", async () => {
+      state.model = el.modelSelect.value;
+      await loadFactors();
+      await loadAdjustedBoard();
+    });
+
+    el.eventSelect.addEventListener("change", async () => {
+      const [eventIdRaw, yearRaw] = String(el.eventSelect.value || "").split(":");
+      const eventId = Number(eventIdRaw);
+      const year = Number(yearRaw);
+      const selected = state.events.find((e) => e.event_id === eventId && e.year === year);
+      if (!selected) return;
+
+      state.week = {
+        event_id: selected.event_id,
+        year: selected.year,
+        event_name: selected.event_name,
+        start_date: selected.start_date,
+        selection_mode:
+          `${selected.event_id}:${selected.year}` === state.currentWeekKey
+            ? state.currentSelectionMode
+            : "manual_selection",
+        generated_at: state.week?.generated_at || "",
+      };
+      renderEventMeta();
+      applyMarketsForCurrentEvent();
+      await loadAdjustedBoard();
+    });
+
+    el.marketSelect.addEventListener("change", async () => {
+      state.market = el.marketSelect.value;
+      await loadAdjustedBoard();
+    });
+
+    el.resetBtn.addEventListener("click", async () => {
+      const reset = {};
+      for (const factor of state.factors) reset[factor.factor_key] = Number(factor.default_value ?? 0);
+      state.sliders = reset;
+      renderSliders();
+      await loadAdjustedBoard();
+    });
+
+    bootstrap().catch((err) => {
+      setStatus(`Failed to load: ${err.message}`);
+    });
+  </script>
+</Layout>
